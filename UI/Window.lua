@@ -395,7 +395,7 @@ end
 
 -- The prompts from the top of the screen share one spot. The beacon's (a layer request) goes first and sends the
 -- others away; a rare or a summon waits until the spot is free (a minute at most, then it is dropped).
-local PROMPTS = { "prompt", "rarePrompt", "summonAskPrompt", "summonOfferPrompt" }
+local PROMPTS = { "prompt", "rarePrompt", "summonAskPrompt", "summonOfferPrompt", "campPrompt" }
 function UI:PromptBusy()
 	for _, key in ipairs(PROMPTS) do
 		local p = self[key]
@@ -409,6 +409,25 @@ function UI:ClearPrompts(keep)
 		local p = self[key]
 		if p and p ~= keep and p:IsShown() then p:Leave() end
 	end
+end
+
+-- The campfire beacon's question (Modules/ChehulNetWire.lua): once, at the player's first campfire. Yes and No are
+-- answers; letting it go by is not (the library asks again at the next session's first fire).
+function UI:AskCamps(answer)
+	UI:WhenPromptFree(function()
+		if not self.campPrompt then
+			self.campPrompt = Kit.Toast(UIParent)
+			self.campPrompt:SetFrameStrata("DIALOG")
+		end
+		local body = L["Players with Warmth will see the fire you light on their map: only the fire, its tier and your name. You can change this in Settings."] -- luacheck: ignore 631
+		self.campPrompt:Pop(L["Tell the network about your campfires?"], body, {
+				hold = 60,
+				actions = {
+					{ label = L["Yes"], fn = function() answer(true) end },
+					{ label = L["No"], kind = "ghost", fn = function() answer(false) end },
+				},
+			})
+	end)
 end
 
 function UI:WhenPromptFree(fn, waited)

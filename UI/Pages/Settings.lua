@@ -63,6 +63,8 @@ local function Build(page)
 	page.beacon = check(L["Be a beacon"],
 		L["Players on other layers of your zone can ask to come to yours; you invite each one with a click."],
 		function() return D.Beacon().on end, function(on) D.SetBeacon(on) end)
+	page.camps = check(L["Announce my campfires"], L["Players with Warmth see the fire you light on their map."],
+		function() return D.Get("camps.consent") == true end, function(on) D.SetCampConsent(on) end)
 
 	-- Right column
 	local rx = COL + 40
@@ -141,6 +143,7 @@ local function Refresh(page)
 	page.join:SetChecked(D.Get("joinLFGChannel"))
 	page.alert:SetChecked(D.Get("alertOnMatch"))
 	page.beacon:SetChecked(D.Beacon().on)
+	page.camps:SetChecked(D.Get("camps.consent") == true)
 	page.rareNotify:SetChecked(D.Get("rares.notify"))
 	page.rareShare:SetChecked(D.Get("rares.share"))
 	page.summonOffer:SetChecked(D.Get("summonNet.offer"))

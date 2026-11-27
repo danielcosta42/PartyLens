@@ -868,6 +868,21 @@ check(ap and ap.__shown and ap.title.__text:find("Ana Lima", 1, true) and ap.bod
 click(ap.actions[1])
 S.advance(0.3)
 
+-- The campfire beacon (ChehulNet v16): PartyLens turns it on, keeps the answer in db.camps, asks from the top
+local CNlib = _G.ChehulNet
+check(CNlib.camps and #CNlib.camps.hosts >= 1 and CNlib.camps.hosts[#CNlib.camps.hosts].store() == PL.db.camps
+	and PL.db.camps.consent == nil, "PartyLens turns the campfire beacon on, the answer in db.camps, not asked yet")
+local campAnswer
+UI:AskCamps(function(yes) campAnswer = yes end)
+S.advance(0.3)
+local cp = UI.campPrompt
+check(cp and cp.__shown and cp.title.__text == "Tell the network about your campfires?" and cp.actions[1].label.__text == "Yes"
+	and cp.actions[2].label.__text == "No", "the beacon's question: from the top, Yes and No")
+click(cp.actions[2])
+S.advance(0.3)
+check(campAnswer == false, "No answers no")
+PL.db.camps.consent = nil
+
 local np = UI:Open("network")
 S.advance(0.3)
 local st = PL:GetNetworkStatus()
@@ -883,6 +898,10 @@ click(setp.roles.tank)
 check(PL.db.roles.tank == true, "a role chip sets db.roles")
 click(setp.spam)
 check(PL.db.filters.hideSpam == false, "Hide spam sets db.filters.hideSpam")
+click(setp.camps)
+check(PL.db.camps.consent == true, "Announce my campfires sets db.camps.consent")
+click(setp.camps)
+check(PL.db.camps.consent == false, "and turns it off")
 click(setp.join)
 check(PL.db.joinLFGChannel == false, "joining LookingForGroup is db.joinLFGChannel")
 click(setp.alert)

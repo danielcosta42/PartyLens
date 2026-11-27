@@ -5,6 +5,13 @@ Todas as mudanças relevantes do PartyLens. Formato baseado em
 
 ## [Unreleased]
 
+## [1.4.0]
+
+- **Suas fogueiras no mapa dos outros.** Com a lib ChehulNet v1.5.0, quem acende um kit de fogueira pode avisar a
+  rede, e quem tem o Warmth vê a fogueira no mapa. O PartyLens pergunta uma vez, na primeira fogueira acesa; sem o
+  sim, nada sai. A opção fica em Configurações, Camada. Com o Warmth instalado, nada muda (o Warmth anuncia).
+- Lib ChehulNet v1.5.0 (inclui a v1.4.1: a caixa de senha do canal da família fecha sozinha).
+
 ## [1.3.1]
 
 - **Acampamentos do Warmth pela rede.** Com a lib ChehulNet v1.4.0, o PartyLens passa adiante os anúncios de

@@ -54,6 +54,16 @@ function D.Set(path, value)
 	return pl and pl:Set(path, value) or false
 end
 
+-- The campfire beacon's answer starts unset (nil: not asked yet), which PartyLens:Set refuses to change; it is
+-- written here, and the library reads it at the next campfire.
+function D.SetCampConsent(on)
+	local pl = Core()
+	if not (pl and pl.db) then return false end
+	pl.db.camps = pl.db.camps or {}
+	pl.db.camps.consent = on and true or false
+	return true
+end
+
 --------------------------------------------------------------------------------
 -- Radar (section 3)
 --------------------------------------------------------------------------------

@@ -42,6 +42,8 @@ local function Defaults()
         rares = { notify = true, share = true },
         -- Summons across the realm: a warlock (level 20+) gets the network's asks while this is on.
         summonNet = { offer = true },
+        -- The campfire beacon (ChehulNet v16): consent nil until the player answers, at their first campfire.
+        camps = {},
     }
 end
 
