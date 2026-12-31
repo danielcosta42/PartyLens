@@ -4,7 +4,9 @@ name: Lint
 # harness in tools/ and the ChehulNet lock. The author cannot always run the addon in game, so this is the net.
 on:
   push:
+    branches-ignore: [main] # auto-tag.yml runs it there, before any release
   pull_request:
+  workflow_call:
 
 jobs:
   check:
