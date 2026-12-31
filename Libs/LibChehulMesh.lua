@@ -164,8 +164,22 @@
 --   * a budgeted :Whisper to a name known to be off returns false (stats.wGone). A host's own still always goes;
 --     it can ask :Online(name) first. :Peer(name), :Lifecycle(), :QueueSize() are for the backoffice.
 --   * Chehul99 (99Portals) joins the family's relayed prefixes.
+-- v14 (chehulnet#18): on the first test of Warpool (tag np, Chehul99) two players with no guild nor group in common
+-- never got each other's ads. An item went to REALM_FANOUT names drawn from the whole family's directory, where
+-- hardly anybody runs a new addon, and a mesh older than v13 drops its prefix instead of passing it on. Now:
+--   * A ROOM PER ADDON, for the host that asks: :Room(tag, prefix) joins one more hidden, passworded channel (ROOM_PREFIX
+--     + tag + faction + ruleset) whose members are exactly who runs that addon. Its list is read seconds after joining
+--     and every ROOM_READ, and joins and leaves change it at once. Notices, lock, refusal and ruleset as the directory's.
+--   * :Peers(tag) brings the room's members too; :OnRoom(tag, fn) tells who comes and goes; :RoomInfo(tag) its state.
+--   * :Realm items of the room's prefix, and their relay, go to its members first, longest unserved first, and leave
+--     within ROOM_FLUSH seconds; then to peers that at least pass the prefix on.
+--   * GROUP MATES WERE AN ISLAND, for every addon: heard on PARTY they are peers, heard peers were served first and the
+--     directory only filled what was missing, so with two of them on, a client whispered nobody else (measured in game:
+--     "dir 18, view 2"). Below PEX_ENOUGH links one name of each fan-out comes from the directory, and each exchange
+--     also asks PEX_DIR of its members, whose answers are links.
+--   * the item whose YELL found the bus dead waits in the queue; it was lost when nobody was known yet.
 
-local VERSION = 13
+local VERSION = 14
 if _G.ChehulMesh and (_G.ChehulMesh.version or 0) >= VERSION then
     return
 end
@@ -212,6 +226,7 @@ do
 end
 M.dead   = M.dead or {}   -- [dist] = "InvalidChatType": a bus the game refused this session (v5)
 M.probed = M.probed or {} -- [dist] = true: the game took a raw send on it once, so it lives
+M.rooms = M.rooms or {} -- v14: [tag] = { tag, prefix, names = { [name] = last served }, count, channel, at, ... }
 M.dir    = M.dir or { names = {}, count = 0 } -- the directory's members (whisper spelling), carried on upgrade
 
 M.YELL_PERCENT    = 34  -- like NWB: only ~1/3 of clients yell each cycle (zone-level anti-spam)
@@ -225,6 +240,13 @@ M.REALM_FANOUT    = 2   -- names a realm item goes to, by whisper, once YELL is 
 M.DIR_PREFIX      = "ChehulNet" -- the directory channel: this plus the faction's initial (A/H)
 -- ponytail: the password ships in every copy, so it keeps chat clients out, not a griefer who reads it.
 M.DIR_PASSWORD    = "chehulmesh"
+M.ROOM_PREFIX     = "ChehulRoom" -- v14: an addon's channel: this, its tag, the faction's initial and the ruleset
+M.ROOM_TICK       = 20  -- v14: seconds between checks of each room
+M.ROOM_READ       = 120 -- v14: a room's list is read again after this long...
+M.ROOM_READ_BIG   = 600 -- ...or this, with ROOM_BIG members or more: joins and leaves keep it anyway
+M.ROOM_BIG        = 50
+M.ROOM_FANOUT     = 3   -- v14: members a realm item of the room's prefix goes to
+M.ROOM_FLUSH      = 2   -- v14: seconds a realm item of a room waits, with somebody in it
 M.DIR_REFRESH     = 120 -- seconds between directory checks (join state, stale whispers); v9 reads the list rarely
 M.DIR_READ        = 600 -- v9: a list read after this long (plus the client's jitter), while links are few
 M.DIR_JITTER      = 180 -- v9: up to this many seconds added to DIR_READ, fixed per client so reads spread out
@@ -271,6 +293,7 @@ M.goneFns       = M.goneFns or {} -- v13: [key] = fn(name), from :OnGone
 M.RECENT_TTL    = 300    -- v13: heard within this is as good as on
 M.SAMPLE_TTL    = 300    -- v13: only names heard within this are passed on
 M.PEX_ENOUGH    = 12     -- v13: with this many links the exchange slows down...
+M.PEX_DIR       = 2      -- v14: directory members asked at each exchange below PEX_ENOUGH links
 M.PEX_SLOW      = 180    -- ...to one every this many seconds
 M.PEX_MIX       = 4      -- v13: one exchange in this many looks further: a saved name while links are few, a name
                          -- only passed on when they are enough
@@ -534,11 +557,45 @@ function M:Lifecycle()
     return out
 end
 
--- The fresh peers outside my guild: who a realm item may go to. With `tag`, only those whose HELLO named it (v8).
+-- v14: the room whose items go under `prefix`, and whether `name` is in it.
+local function RoomOf(prefix)
+    for _, room in pairs(M.rooms) do
+        if prefix and room.prefix == prefix then return room end
+    end
+end
+
+-- v14: the members of a room that may be whispered: on as far as anybody knows, and outside my guild (it has GUILD).
+local function RoomNames(room)
+    local out = {}
+    for name in pairs(room.names) do
+        if Usable(name) and not (M.view[name] and M.view[name].guild) then out[#out + 1] = name end
+    end
+    return out
+end
+
+-- v14: who sent me an item of a room's prefix runs its addon, whether or not the room works.
+local function TagByPrefix(name, prefix)
+    local room = RoomOf(prefix)
+    local v = room and type(name) == "string" and not Secret(name) and M.view[WhisperName(name)]
+    if not v then return end
+    v.tags = v.tags or {}
+    v.tags[room.tag] = true
+end
+
+-- The fresh peers outside my guild: who a realm item may go to. With `tag`, only those whose HELLO named it (v8) and
+-- the members of its room (v14).
 function M:Peers(tag)
     local now, out = time(), {}
     for name, v in pairs(M.view) do
         if not v.guild and Fresh(v, name, now) and (not tag or (v.tags and v.tags[tag])) then out[#out + 1] = name end
+    end
+    local room = tag and M.rooms[tag]
+    if room then
+        local have = {}
+        for _, name in ipairs(out) do have[name] = true end
+        for _, name in ipairs(RoomNames(room)) do
+            if not have[name] then out[#out + 1] = name end
+        end
     end
     return out
 end
@@ -614,6 +671,7 @@ M._comm = COMM
 local function OnReceive(prefix, message, dist, sender)
     M.stats.recv = M.stats.recv + 1
     Learn(sender, "heard", dist)
+    TagByPrefix(sender, prefix)
     local h = M.handlers[prefix]
     if h then pcall(h, message, sender, dist) end
 end
@@ -943,6 +1001,14 @@ function M:Realm(prefix, payload, coalesceKey, relay)
     M._realmQueue[key] = { prefix = prefix, payload = payload, relay = relay, at = time(),
         seq = queued and queued.seq or M._realmSeq }
     M.stats.realmQueued = M.stats.realmQueued + 1
+    local room = RoomOf(prefix) -- v14: somebody is waiting for it right there
+    if room and next(room.names) and not M._roomFlush and C_Timer and C_Timer.After then
+        M._roomFlush = true
+        C_Timer.After(M.ROOM_FLUSH, function()
+            M._roomFlush = nil
+            M.FlushRealm()
+        end)
+    end
 end
 
 -- v13: items waiting to go out on the realm bus.
@@ -985,22 +1051,57 @@ local function CanWhisperWide()
     for _, name in ipairs(M:Peers()) do
         if not braked or Heard(M.view[name], now) then return true end
     end
+    for _, room in pairs(M.rooms) do
+        if #RoomNames(room) > 0 then return true end -- v14: the server's own list of who is on
+    end
     return not braked and DirFresh()
+end
+
+-- v14: the members of a list read lately that are no link yet: not heard, not guild, on as far as anybody knows.
+local function DirStrangers()
+    local out, now = {}, time()
+    if Tripped() or not DirFresh() then return out end
+    for _, name in ipairs(M.dir.names) do
+        local v = M.view[name]
+        if Usable(name) and not (v and (v.guild or Heard(v, now))) then out[#out + 1] = name end
+    end
+    return out
 end
 
 -- `k` distinct names at random among directory members and fresh peers outside the guild: heard peers and the
 -- directory first (v8), names only passed on fill what is missing. `want(name)` narrows the choice.
 -- v9: the directory only fills, from a list read within DIR_FRESH; with the brake on, heard peers only.
-local function Pick(k, want, except)
+-- v14: `prefix`: the members of its room first, the longest unserved of them, then peers known to run its addon or to
+-- pass it on. For any other item a room's members are names like the directory's.
+local function Pick(k, want, except, prefix)
     local now, seen, recent, sure, named, out = time(), {}, {}, {}, {}, {}
+    local room, able = RoomOf(prefix), {}
     local braked = Tripped()
     if except then for _, n in ipairs(except) do seen[n] = true end end
     local function add(name, list)
         if not seen[name] and (not want or want(name)) then seen[name], list[#list + 1] = true, name end
     end
+    if room then
+        local list = RoomNames(room)
+        for i = #list, 2, -1 do -- shuffled, so names served at the same time are drawn evenly
+            local j = math.random(1, i)
+            list[i], list[j] = list[j], list[i]
+        end
+        while #out < k do
+            local best
+            for _, name in ipairs(list) do
+                if not seen[name] and (not best or room.names[name] < room.names[best]) then best = name end
+            end
+            if not best then break end
+            seen[best], out[#out + 1] = true, best
+            room.names[best] = now
+        end
+    end
     for _, name in ipairs(M:Peers()) do
         local v = M.view[name]
-        if v.heard and now - v.heard <= M.RECENT_TTL then add(name, recent) -- v13: the likeliest to still be on
+        if room and ((v.tags and v.tags[room.tag]) or (v.mv or 0) >= 14) and (Heard(v, now) or not braked) then
+            add(name, able)
+        elseif v.heard and now - v.heard <= M.RECENT_TTL then add(name, recent) -- v13: the likeliest to still be on
         elseif Heard(v, now) then add(name, sure) elseif not braked then add(name, named) end
     end
     if not braked and DirFresh() then
@@ -1008,7 +1109,23 @@ local function Pick(k, want, except)
             if not (M.view[name] and M.view[name].guild) then add(name, named) end -- the guild gets it on GUILD
         end
     end
-    for _, pool in ipairs({ recent, sure, named }) do
+    -- v14: a few peers, a whole group of friends say, must not keep everything to themselves
+    if not want and k > 1 and #out < k and M:LinkCount() < M.PEX_ENOUGH then
+        local far, spot = DirStrangers(), {}
+        for i, name in ipairs(named) do spot[name] = i end -- the directory is in `named` already
+        for i = #far, 1, -1 do
+            if not spot[far[i]] then table.remove(far, i) end
+        end
+        if #far > 0 then
+            out[#out + 1] = table.remove(named, spot[far[math.random(1, #far)]])
+        end
+    end
+    for _, other in pairs(M.rooms) do
+        if other ~= room then
+            for _, name in ipairs(RoomNames(other)) do add(name, named) end
+        end
+    end
+    for _, pool in ipairs({ able, recent, sure, named }) do
         while #pool > 0 and #out < k do
             out[#out + 1] = table.remove(pool, math.random(1, #pool))
         end
@@ -1132,6 +1249,7 @@ local function OnRelay(payload, sender, dist)
     end
     M.stats.rlIn = M.stats.rlIn + 1
     Learn(origin, "named")
+    TagByPrefix(origin, prefix)
     local h = M.relayable[prefix] and M.handlers[prefix]
     if h then pcall(h, inner, origin, "RELAY", via, hops) end
     if dist ~= "WHISPER" or not M.dead.YELL or Quiet() then return end
@@ -1152,7 +1270,7 @@ local function OnRelay(payload, sender, dist)
     -- v12: a relay the budgets cannot pay for now is dropped, not queued: the item already reached me and my guild
     local envelope = Envelope(id, hops - 1, origin, prefix, inner)
     local parts = Parts(envelope)
-    for _, name in ipairs(Pick(M.RELAY_FANOUT, IsV8, { via, origin })) do
+    for _, name in ipairs(Pick(M.RELAY_FANOUT, IsV8, { via, origin }, prefix)) do
         if not Spend(M.relay.budget, M.RELAY_BUDGET, parts) then
             M.stats.rlDrop = M.stats.rlDrop + 1
         else
@@ -1207,8 +1325,9 @@ local function EmitNextYell(sent)
         if not Room(Parts(#item.payload + (item.relay and 100 or 0))) then return wait() end
         local envelope = item.relay and NewEnvelope(item)
         local went, held = 0, false
-        for _, name in ipairs(Pick(M.REALM_FANOUT)) do
-            local wrapped = envelope and IsV8(name)
+        local room = RoomOf(item.prefix) -- v14
+        for _, name in ipairs(Pick(room and next(room.names) and M.ROOM_FANOUT or M.REALM_FANOUT, nil, nil, item.prefix)) do
+            local wrapped = envelope and (IsV8(name) or (room and room.names[name] ~= nil))
             local ok, why = WhisperTried(wrapped and M.RELAY_PREFIX or item.prefix, wrapped and envelope or item.payload, name)
             if ok then
                 went = went + 1
@@ -1223,6 +1342,8 @@ local function EmitNextYell(sent)
         end
         if went == 0 and held then return wait() end
         M.stats.realmSent = M.stats.realmSent + 1
+    else
+        return wait() -- v14: this very yell found the bus dead, and nobody is known yet
     end
     if next(M._realmQueue) and C_Timer and C_Timer.After then
         C_Timer.After(M.YELL_GAP, function() EmitNextYell(sent + 1) end)
@@ -1338,20 +1459,27 @@ end
 
 -- The server sends a channel's list only when it is selected, and selecting another one first makes it send it
 -- again (Overlord, measured 2026-11-06). Left alone while the player has the Channels window open or fights.
-local function RequestRoster()
-    if not (M.dir.channel and SetSelectedDisplayChannel and GetNumDisplayChannels and GetChannelDisplayInfo) then return end
+local function Select(channel)
+    if not (channel and SetSelectedDisplayChannel and GetNumDisplayChannels and GetChannelDisplayInfo) then return end
     if (ChannelFrame and ChannelFrame.IsShown and ChannelFrame:IsShown()) or (InCombatLockdown and InCombatLockdown()) then return end
     local mine, other
     for i = 1, GetNumDisplayChannels() or 0 do
         local ok, name, header = pcall(GetChannelDisplayInfo, i)
         if ok and not header and type(name) == "string" and not Secret(name) then
-            if name == M.dir.channel then mine = i elseif not other then other = i end
+            if name == channel then mine = i elseif not other then other = i end
         end
     end
     if not mine then return end
-    M.dir.index, M.dir.asks, M.dir.askedAt = mine, (M.dir.asks or 0) + 1, time() -- v9
+    M.selectAt = Clock()
     if other then pcall(SetSelectedDisplayChannel, other) end
     pcall(SetSelectedDisplayChannel, mine)
+    return mine
+end
+M._select = Select
+
+local function RequestRoster()
+    local mine = Select(M.dir.channel)
+    if mine then M.dir.index, M.dir.asks, M.dir.askedAt = mine, (M.dir.asks or 0) + 1, time() end -- v9
 end
 
 local function OnRoster(displayIndex, count)
@@ -1449,6 +1577,195 @@ local function OnMember(joined, name, channel, base)
     M.dir.count = #M.dir.names
 end
 
+-- ---------------------------------------------------------------------------
+-- Rooms (v14): one more hidden channel for each addon that asks, with the directory's care
+-- ---------------------------------------------------------------------------
+local function RoomName(room)
+    local num = room.num or 1
+    return M.ROOM_PREFIX .. room.tag:sub(1, 1):upper() .. room.tag:sub(2) .. FactionName():sub(-1) .. (Ruleset() or "")
+        .. (num > 1 and tostring(num) or "")
+end
+
+local function IsRoomChannel(room, channel, base)
+    local mine = room.channel
+    if not mine or Secret(channel) or Secret(base) then return false end
+    return base == mine or (type(channel) == "string" and channel:match("^%d*%.?%s*(.-)$") == mine)
+end
+
+local function ChannelIn(name)
+    local ok, id = pcall(GetChannelName, name)
+    return ok and tonumber(id) ~= nil and tonumber(id) > 0
+end
+
+local function RoomTell(room, name, joined)
+    for _, fn in pairs(room.fns) do pcall(fn, name, joined) end
+end
+
+local function RoomReset(room)
+    room.names, room.count, room.at, room.askedAt, room.asks, room.joined = {}, 0, nil, nil, 0, false
+end
+
+-- The server hands out a channel's list when it is selected: one at a time, the directory's included.
+local function ReadRoom(room)
+    if M.selectAt and Clock() - M.selectAt < 4 then return end -- the next tick
+    local index = M._select(room.channel)
+    if index then room.asks, room.askedAt = (room.asks or 0) + 1, time() end
+end
+
+local RoomTick
+local function RoomSoon(room, seconds)
+    if room.soon or not (C_Timer and C_Timer.After) then return end
+    room.soon = true -- one at a time, however many ask
+    C_Timer.After(seconds, function()
+        room.soon = nil
+        RoomTick(room)
+    end)
+end
+
+RoomTick = function(room)
+    -- where YELL works (Anniversary) the realm bus needs none; before the probe, on Forever, there is no time to lose
+    if M.probed.YELL or room.refused or M.rooms[room.tag] ~= room or not JoinTemporaryChannel or Leaving() then return end
+    local want = RoomName(room)
+    if room.channel ~= want then -- the first time, a lock, or a ruleset the game knew late
+        if room.channel then
+            M.dir.past[room.channel] = true
+            if ChannelIn(room.channel) and LeaveChannelByName then pcall(LeaveChannelByName, room.channel) end
+        end
+        RoomReset(room)
+        room.channel, room.retried, room.asked = want, nil, nil
+        M.dir.past[want] = nil
+    end
+    if ChannelIn(want) and not Disabled(want) then
+        room.joined = true
+        local every = room.count >= M.ROOM_BIG and M.ROOM_READ_BIG or M.ROOM_READ
+        local early = not room.at and (room.asks or 0) < 6
+        if early or not room.askedAt or time() - room.askedAt >= every then ReadRoom(room) end
+        if early then RoomSoon(room, 5) end
+        return
+    end
+    if room.joined then RoomReset(room) end
+    if IsInInstance and IsInInstance() then return end
+    if Disabled(want) and LeaveChannelByName then
+        if room.retried then return end
+        room.retried = true -- once: leave the dead entry and ask again; the server's answer decides
+        pcall(LeaveChannelByName, want)
+        return RoomSoon(room, 3)
+    end
+    pcall(JoinTemporaryChannel, want, M.DIR_PASSWORD)
+    if not room.asked then room.asked = true; RoomSoon(room, 3) end -- after that, at ROOM_TICK's pace
+end
+
+local function RoomTicks()
+    for _, room in pairs(M.rooms) do RoomTick(room) end
+end
+
+local function RoomRoster(index, count)
+    if not (C_ChatInfo and C_ChatInfo.GetChannelRosterInfo) then return end
+    local shown, channel = pcall(GetChannelDisplayInfo, index)
+    if not shown or type(channel) ~= "string" or Secret(channel) then return end
+    for _, room in pairs(M.rooms) do
+        if room.channel == channel then
+            local me, names, n, whole = UnitGUID and UnitGUID("player"), {}, 0, true
+            for i = 1, tonumber(count) or 0 do
+                local ok, name, _, _, guid = pcall(C_ChatInfo.GetChannelRosterInfo, index, i)
+                if ok and type(name) == "string" and not Secret(name) and not Secret(guid) then
+                    local spelled = WhisperName(name)
+                    if guid ~= me and not IsMe(spelled) then
+                        if not names[spelled] then n = n + 1 end
+                        names[spelled] = room.names[spelled] or 0
+                    end
+                else
+                    whole = false -- names still on their way: take what came, ask again
+                end
+            end
+            local old, first = room.names, not room.at
+            if not whole then
+                for name, at in pairs(old) do
+                    if not names[name] then names[name], n = at, n + 1 end
+                end
+            end
+            -- an empty answer before anybody, me included, is listed is no answer
+            if (tonumber(count) or 0) > 0 then
+                room.names, room.count = names, n
+                if whole then room.at = time() end
+                if first and room.at then
+                    RoomTell(room, nil, true)
+                elseif not first then
+                    for name in pairs(names) do if not old[name] then RoomTell(room, name, true) end end
+                    for name in pairs(old) do if not names[name] then RoomTell(room, name, false) end end
+                end
+            end
+        end
+    end
+end
+
+local function RoomMember(joined, name, channel, base)
+    if type(name) ~= "string" or Secret(name) or name == "" then return end
+    name = WhisperName(name)
+    if IsMe(name) then return end
+    for _, room in pairs(M.rooms) do
+        if IsRoomChannel(room, channel, base) then
+            local had = room.names[name] ~= nil
+            if joined then
+                -- the server says it is on: what was known before no longer counts
+                M.dir.bad[name], M.dir.misses[name], M.dir.gone[name] = nil, nil, nil
+                room.names[name] = room.names[name] or 0
+            else
+                room.names[name] = nil
+            end
+            if had ~= joined then
+                room.count = room.count + (joined and 1 or -1)
+                RoomTell(room, name, joined)
+            end
+        end
+    end
+end
+
+local function RoomNotice(kind, channel, base)
+    if Secret(kind) or not REFUSED[kind] then return end
+    for _, room in pairs(M.rooms) do
+        if not room.refused and IsRoomChannel(room, channel, base) then
+            if ChannelIn(room.channel) and LeaveChannelByName then pcall(LeaveChannelByName, room.channel) end
+            RoomReset(room)
+            if LOCKED[kind] and (room.num or 1) < M.DIR_MAX_NUM then
+                room.num = (room.num or 1) + 1
+                RoomSoon(room, 3)
+            else
+                room.refused = kind
+            end
+        end
+    end
+end
+
+-- A host asks for its addon's room once, at load. `tag`: its ChehulNet tag, letters and digits. `prefix`: its items'.
+function M:Room(tag, prefix)
+    if type(tag) ~= "string" or not tag:find("^%a%w*$") or #tag > 8 then return false end
+    local room = M.rooms[tag]
+    if not room then
+        room = { tag = tag, fns = {} }
+        RoomReset(room)
+        M.rooms[tag] = room
+        -- after the game's own channels, whose numbers a join before them would take
+        RoomSoon(room, IsLoggedIn and IsLoggedIn() and 2 or 12)
+    end
+    room.prefix = prefix or room.prefix
+    M._roomFilters()
+    return true
+end
+
+-- fn(name, joined): somebody came into the room (true) or left it (false). fn(nil, true): the list just came for the first
+-- time; :Peers(tag) has it.
+function M:OnRoom(tag, fn, key)
+    local room = M.rooms[tag]
+    if room and type(fn) == "function" then room.fns[key or #room.fns + 1] = fn end
+end
+
+function M:RoomInfo(tag)
+    local room = M.rooms[tag]
+    if not room then return nil end
+    return { channel = room.channel, joined = room.joined, count = room.count, readAt = room.at, refused = room.refused }
+end
+
 -- v13: leaving a guild: its members are peers like any other.
 local function OnGuildChange()
     local guild = IsInGuild and IsInGuild() and GetGuildInfo and GetGuildInfo("player") or nil
@@ -1463,6 +1780,9 @@ end
 local function HideNotice(_, _, _, _, _, channel, _, _, _, _, base)
     if Secret(channel) or Secret(base) then return false end
     if type(base) == "string" and M.dir.past[base] then return true end -- v9: a channel this session left
+    for _, room in pairs(M.rooms) do
+        if IsRoomChannel(room, channel, base) then return true end
+    end
     for _, name in ipairs({ M.dir.channel or false, M.dir.legacy or false }) do -- v9: the old faction channel too
         if name and (base == name or (type(channel) == "string" and channel:find(name, 1, true) ~= nil)) then
             return true
@@ -1484,6 +1804,7 @@ local function InstallFilters()
     -- v12: its own route (InstallNotFound); the v6–v11 filters stay in, reading a table nothing fills any more
     InstallNotFound()
 end
+M._roomFilters = InstallFilters
 
 StartDirectory = function()
     if M.dir.on then return end
@@ -1513,7 +1834,18 @@ end
 
 -- v11: the server wants a password for a family channel: someone holds it.
 local function OnPasswordRequest(name)
-    if type(name) ~= "string" or Secret(name) or name:lower():sub(1, #M.DIR_PREFIX) ~= M.DIR_PREFIX:lower() then return end
+    if type(name) ~= "string" or Secret(name) then return end
+    if name:lower():sub(1, #M.ROOM_PREFIX) == M.ROOM_PREFIX:lower() then -- v14
+        CloseBox(name)
+        for _, room in pairs(M.rooms) do
+            if room.channel and room.channel:lower() == name:lower() then return RoomNotice("WRONG_PASSWORD", nil, room.channel) end
+        end
+        M.dir.past[name] = true
+        InstallFilters()
+        if LeaveChannelByName then pcall(LeaveChannelByName, name) end
+        return
+    end
+    if name:lower():sub(1, #M.DIR_PREFIX) ~= M.DIR_PREFIX:lower() then return end
     CloseBox(name)
     local mine = M.dir.channel
     if M.dir.on and mine and name:lower() == mine:lower() then
@@ -1543,16 +1875,19 @@ if M.dirFrame then
     M.dirFrame:SetScript("OnEvent", function(_, event, a, b, _, d, _, _, _, _, i)
         if event == "CHANNEL_ROSTER_UPDATE" then
             OnRoster(a, b)
+            RoomRoster(a, b)
         elseif event == "CHANNEL_PASSWORD_REQUEST" then
             OnPasswordRequest(a)
         elseif event == "UI_ERROR_MESSAGE" then
             if IsThrottle(a, b) then OnThrottle() end
         elseif event == "CHAT_MSG_CHANNEL_NOTICE" or event == "CHAT_MSG_CHANNEL_NOTICE_USER" then
             OnNotice(a, d, i)
+            RoomNotice(a, d, i)
         elseif event == "CHAT_MSG_SYSTEM" then
             OnSystem(a)
         elseif event == "CHAT_MSG_CHANNEL_JOIN" or event == "CHAT_MSG_CHANNEL_LEAVE" then
             OnMember(event == "CHAT_MSG_CHANNEL_JOIN", b, d, i)
+            RoomMember(event == "CHAT_MSG_CHANNEL_JOIN", b, d, i)
         elseif event == "PLAYER_GUILD_UPDATE" then
             OnGuildChange()
         elseif event == "PLAYER_CAMPING" or event == "PLAYER_QUITING" or event == "PLAYER_LOGOUT" then
@@ -1562,6 +1897,7 @@ if M.dirFrame then
         elseif event == "PLAYER_ENTERING_WORLD" and C_Timer and C_Timer.After then
             -- the game joins its own channels first; a join before them is lost
             C_Timer.After(12, JoinDirectory)
+            C_Timer.After(12, RoomTicks)
         end
     end)
 end
@@ -1582,6 +1918,9 @@ if C_Timer and C_Timer.NewTicker then
         end
     end)
 end
+
+if M._roomTicker and M._roomTicker.Cancel then pcall(function() M._roomTicker:Cancel() end) end
+if C_Timer and C_Timer.NewTicker then M._roomTicker = C_Timer.NewTicker(M.ROOM_TICK, RoomTicks) end
 
 -- v9: a list an older copy read belongs to the faction-wide channel: not this version's directory
 if M.dir.channel and M.dir.channel ~= ChannelName() then
@@ -1713,7 +2052,19 @@ local function PexTick()
     for name, at in pairs(M.pex.replied) do
         if now - at >= M.PEX_REPLY_GAP then M.pex.replied[name] = nil end
     end
-    if M:LinkCount() >= M.PEX_ENOUGH and now - (M.pex.last or 0) < M.PEX_SLOW - 5 then return end -- v13
+    local links = M:LinkCount()
+    if links >= M.PEX_ENOUGH and now - (M.pex.last or 0) < M.PEX_SLOW - 5 then return end -- v13
+    if links < M.PEX_ENOUGH then -- v14
+        local far, asked = DirStrangers(), 0
+        while #far > 0 and asked < M.PEX_DIR do
+            local name = table.remove(far, math.random(1, #far))
+            local v = M.view[name] or {}
+            if not v.asked or now - v.asked >= M.HEARD_TTL then
+                if not WhisperTried(M.PEX_PREFIX, "PX1|q|" .. Sample(name), name) then break end
+                M.view[name], v.asked, v.told, asked = v, now, now, asked + 1
+            end
+        end
+    end
     local target = PexTarget()
     if not target then return end
     -- v12: over the budget the exchange is skipped; the same peer is asked first next time
@@ -1869,6 +2220,9 @@ function M:HealthLine()
         line = line .. " \194\183 dead " .. table.concat(dead, ",") .. " \194\183 dir " .. M.dir.count
         if M.dir.refused then line = line .. " \194\183 dir refused " .. M.dir.refused end
         line = line .. " \194\183 view " .. M:PeerCount()
+    end
+    for tag, room in pairs(M.rooms) do -- v14
+        line = line .. " \194\183 room " .. tag .. " " .. (room.refused or (room.at and room.count) or (room.joined and "joined") or "-")
     end
     if not AceComm then line = line .. " \194\183 |cffff5555AceComm missing|r" end
     return line

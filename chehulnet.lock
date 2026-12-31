@@ -1,4 +1,4 @@
 # Copies of danielcosta42/chehulnet. Do not edit them here: change the library there and run its tools/sync.sh.
-tag v1.6.0
-file Libs/LibChehulMesh.lua 379b4a22f907e019eea246c391c5a9c482abb133
+tag v1.7.0
+file Libs/LibChehulMesh.lua bbfca0a6ab27070d1d6abb63606f23ddf25c5cdb
 file Modules/ChehulNet.lua 34eff27479d6113e62a5f568296c92ede903c6a6
