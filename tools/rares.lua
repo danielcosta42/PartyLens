@@ -34,7 +34,7 @@ check(#prompts == 0, "a rare I see myself prompts nothing")
 local list = PL:GetRares(1453)
 check(#list == 1 and list[1].mine and list[1].here and list[1].alive and list[1].name == "Mor'Ladim",
   "and it is on my list, on my layer")
-W.advance(30)
+W.advance(45) -- the mesh's whisper budget (v12+) spaces the realm copies
 check(#W.sentWhere({ prefix = "PLRare", dist = "WHISPER" }) >= 1, "the realm copy goes by whisper to the directory")
 
 W.sent = {}
@@ -50,6 +50,7 @@ g = W.sentWhere({ prefix = "PLRare", dist = "GUILD" })
 check(#g == 1 and W.fields(g[1].msg)[8] == "0", "its death goes out after the same wait")
 W.units.target.dead = false
 
+W.advance(60) -- the realm copy of that death leaves too, so what follows starts from an empty queue
 W.sent = {}
 W.rare("target", 101, 62, "Gnoll Boss", "normal")
 W.fire("PLAYER_TARGET_CHANGED")

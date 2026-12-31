@@ -33,7 +33,7 @@ check(#changed >= 1 and changed[#changed].zoneUID == 101, "LAYER_CHANGED says so
 W.advance(30)
 local s = W.sentWhere({ prefix = "PLLnet", dist = "GUILD" })
 check(#s >= 1 and s[#s].msg == "PLL2|S|1453|101|1|0", "presence goes out on GUILD: my layer, on duty, 0 hops")
-check(#W.sentWhere({ prefix = "PLLnet", dist = "WHISPER" }) >= 3, "and through the directory")
+check(#W.sentWhere({ prefix = "PLLnet", dist = "WHISPER" }) >= 2, "and through the directory")
 check(select(2, _G.ChehulNet:MyLayer()) == 101, "ChehulNet's HELLO carries it")
 check(PL:GetBeacon().available and PL:GetBeacon().rank == 1, "alone in the open world I am on duty, first rank")
 

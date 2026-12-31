@@ -60,7 +60,8 @@ local guild = ours({ prefix = "PartyLens", dist = "GUILD" })
 local party = ours({ prefix = "PartyLens", dist = "PARTY" })
 local wide = ours({ prefix = "PartyLens", dist = "WHISPER" })
 check(#guild == 1 and #party == 1, "the listing went out on GUILD and the group")
-check(#wide == 3, "and through the directory, to three of its members (got " .. #wide .. ")")
+local FANOUT = _G.ChehulMesh.REALM_FANOUT -- names each realm item goes to, the mesh's own choice (2 since v12)
+check(FANOUT >= 1 and #wide == FANOUT, "and through the directory, to " .. FANOUT .. " of its members (got " .. #wide .. ")")
 local f = W.fields(guild[1].msg)
 check(f[1] == "2" and f[2] == "lfm" and f[5] == "rol" and f[14] == "0" and f[15] == "Chehul Costa",
   "protocol 2, lfm, the activity key, hop 0, me as origin by full name")
@@ -183,12 +184,12 @@ check(ana.classFile == "WARRIOR" and ana.level == 34 and ana.mapID == 1453 and a
 check(ana.message:find("fast run", 1, true) ~= nil, "and its comment")
 W.advance(30)
 local r = relays()
-check(#r == 3 and r[1][14] == "1" and r[1][15] == "Ana Lima", "relayed through the directory once, hop 1, origin kept")
+check(#r == FANOUT and r[1][14] == "1" and r[1][15] == "Ana Lima", "relayed through the directory once, hop 1, origin kept")
 
 W.deliver("PartyLens", listing("Ana Lima", S(500), 0), "WHISPER", "Ana Lima")
 W.deliver("PartyLens", listing("Ana Lima", S(500), 1), "WHISPER", "Yan Two")
 W.advance(30)
-check(#relays() == 3, "the same version again, from her or relayed, is not relayed again")
+check(#relays() == FANOUT, "the same version again, from her or relayed, is not relayed again")
 
 W.deliver("PartyLens", listing("Ana Lima", S(400), 0, nil, nil, "0.0.1"), "WHISPER", "Ana Lima")
 check(PL.entries["ana lima"].filled == 3, "an older version is ignored")
@@ -200,12 +201,12 @@ check(ana.type == "lfm" and ana.activityKey == "thanes" and ana.roles.tank and a
 
 W.deliver("PartyLens", listing("Bia Rocha", S(600), 2), "WHISPER", "Zed One")
 W.advance(30)
-check(PL.entries["bia rocha"] ~= nil and #relays() == 3, "a listing at the hop limit is shown, not relayed")
+check(PL.entries["bia rocha"] ~= nil and #relays() == FANOUT, "a listing at the hop limit is shown, not relayed")
 
 W.deliver("PartyLens", listing("Ana Lima", S(501), 1), "WHISPER", "Zed One")
 W.advance(30)
 r = relays()
-check(#r == 6 and r[6][14] == "2" and r[6][13] == tostring(S(501)), "a new version is relayed once more, hop 2")
+check(#r == 2 * FANOUT and r[#r][14] == "2" and r[#r][13] == tostring(S(501)), "a new version is relayed once more, hop 2")
 
 -- Nothing in a message is trusted beyond its shape.
 for _, bad in ipairs({ "-1000", "-1", "3", "1.5", "inf", "nan", "x", "" }) do
@@ -214,7 +215,7 @@ for _, bad in ipairs({ "-1000", "-1", "3", "1.5", "inf", "nan", "x", "" }) do
   check(PL.entries[name:lower()] == nil, "a hops of '" .. bad .. "' drops the message")
 end
 W.advance(30)
-check(#relays() == 6, "and nothing of them was relayed")
+check(#relays() == 2 * FANOUT, "and nothing of them was relayed")
 local now = GetServerTime()
 for _, bad in ipairs({ "inf", "1e300", "nan", "-inf", "12.5", tostring(now + 121), tostring(now - 15 * 60 - 1),
   "" }) do
@@ -233,11 +234,12 @@ Comm.GUILD_RELAY_CHANCE = 0
 W.deliver("PartyLens", listing("Caio Nunes", S(700), 0), "GUILD", "Caio Nunes")
 W.advance(30)
 local base = #relays()
-check(PL.entries["caio nunes"] ~= nil and base == 9, "a guildmate's listing, heard on GUILD, is not always relayed")
+check(PL.entries["caio nunes"] ~= nil and base == 3 * FANOUT, "a guildmate's listing, heard on GUILD, is not always relayed")
 Comm.GUILD_RELAY_CHANCE = 1
 W.deliver("PartyLens", listing("Davi Melo", S(700), 0), "GUILD", "Davi Melo")
 W.advance(30)
-check(#relays() == base + 3, "but sometimes is")
+local more = #relays() - base -- the mesh's whisper budget (v12+) may pay for only part of the fan-out
+check(more >= 1 and more <= FANOUT, "but sometimes is")
 
 W.deliver("PartyLens", listing("Chehul Costa", S(900), 0), "GUILD", "Chehul Costa")
 check(PL.entries["chehul costa"] == nil, "my own listing echoed on GUILD is not an entry")
@@ -246,7 +248,7 @@ W.deliver("PartyLens", listing("Ana Lima", S(502), 0, "off"), "WHISPER", "Ana Li
 ana = PL.entries["ana lima"]
 check(ana and ana.source == "chat" and ana.netAt == nil, "her own stop drops the listing; her chat line keeps a chat row")
 W.advance(30)
-check(#relays() == base + 3, "and a stop is never relayed: copies that missed it age out")
+check(#relays() == base + more, "and a stop is never relayed: copies that missed it age out")
 Comm.GUILD_RELAY_CHANCE = 0
 W.deliver("PartyLens", listing("Caio Nunes", S(701), 0, "off"), "GUILD", "Caio Nunes")
 check(PL.entries["caio nunes"] == nil, "with nothing else of his, a stopped listing leaves the radar at once")
@@ -254,10 +256,10 @@ check(PL.entries["caio nunes"] == nil, "with nothing else of his, a stopped list
 W.instance = true
 W.deliver("PartyLens", listing("Elza Dias", S(800), 0), "WHISPER", "Elza Dias")
 W.advance(30)
-check(PL.entries["elza dias"] ~= nil and #relays() == base + 3, "inside an instance a listing is still shown, not relayed")
+check(PL.entries["elza dias"] ~= nil and #relays() == base + more, "inside an instance a listing is still shown, not relayed")
 W.instance = false
 W.advance(30)
-check(#relays() == base + 3, "nor later: it was never queued")
+check(#relays() == base + more, "nor later: it was never queued")
 
 -- Straight to the mesh's handler: AceComm itself reads the payload before anything of ours does.
 local handler = _G.ChehulMesh.handlers.PartyLens
@@ -389,7 +391,7 @@ for _, m in ipairs(W.sentWhere({ prefix = "PartyLens", dist = "WHISPER" })) do
   if m.msg:find("^2|off|") and pushed[m.target] then offs = offs + 1 end
 end
 check(offs >= 1, "stopping tells the ones it was pushed to")
-_G.ChehulMesh.REALM_FANOUT = 3
+_G.ChehulMesh.REALM_FANOUT = FANOUT
 
 PL = W.boot({})
 W.directory(DIR)
