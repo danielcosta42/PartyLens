@@ -5,6 +5,11 @@ Todas as mudanças relevantes do PartyLens. Formato baseado em
 
 ## [Unreleased]
 
+## [1.3.3]
+
+- **Amigos em grupo não ficam mais isolados.** Com a lib ChehulNet v1.7.0, quem joga em grupo também fala com quem está
+  fora dele. Antes, dois colegas de grupo bastavam para a rede quase não procurar mais ninguém.
+
 ## [1.3.2]
 
 - **Rede mais leve e com mais alcance.** Com a lib ChehulNet v1.6.0, o PartyLens avisa a rede quando você desloga e
