@@ -5,6 +5,11 @@ Todas as mudanças relevantes do PartyLens. Formato baseado em
 
 ## [Unreleased]
 
+## [1.3.4]
+
+- **Pronto para o patch 1.60.2.** O PartyLens passa a declarar a versão 1.60.2 do jogo, além da 1.60.1, e não aparece
+  como desatualizado quando o patch sair.
+
 ## [1.3.3]
 
 - **Amigos em grupo não ficam mais isolados.** Com a lib ChehulNet v1.7.0, quem joga em grupo também fala com quem está

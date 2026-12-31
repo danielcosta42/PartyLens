@@ -1,4 +1,4 @@
-## Interface: 16001
+## Interface: 16001, 16002
 ## Title: PartyLens
 ## Notes: Group radar for WoW: Forever: the LookingForGroup channel and the PartyLens network in one window.
 ## Author: Chehul (danielcosta42)
