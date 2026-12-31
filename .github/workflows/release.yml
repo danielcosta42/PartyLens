@@ -1,16 +1,18 @@
 name: Release
 
-# Publica quando uma tag vX.Y.Z chega. Quem cria a tag é o workflow
-# "Auto-tag on main" (a partir do arquivo VERSION) — você não precisa taggear
-# à mão. Rodar a partir da TAG é o que faz o packager gerar um release de
-# verdade (num build de branch ele recusa com "future tag").
+# Publishes a version tag to CurseForge and as a GitHub release. auto-tag.yml dispatches it on the tag it creates; a
+# tag pushed by a person starts it too.
 on:
   push:
-    tags:
-      - "v*"
+    tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   release:
@@ -18,21 +20,15 @@ jobs:
     env:
       CF_API_KEY: ${{ secrets.CF_API_KEY }}
     steps:
-      - name: Clone do projeto
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
-          fetch-depth: 0 # histórico completo -> changelog automático entre tags
+          fetch-depth: 0 # the packager writes the changelog between tags
 
-      - name: Aviso se faltar o token da CurseForge
-        if: ${{ env.CF_API_KEY == '' }}
-        run: echo "::warning::CF_API_KEY não configurado — pulando publicação. Adicione o secret em Settings → Secrets and variables → Actions."
+      - name: Everything it needs is here
+        run: |
+          [ -n "$CF_API_KEY" ] || { echo "::error::The CF_API_KEY secret is missing"; exit 1; }
+          [ "$GITHUB_REF" = "refs/tags/v$(tr -d '[:space:]' < VERSION)" ] || { echo "::error::Run it on the tag of VERSION, not on $GITHUB_REF"; exit 1; }
 
-      - name: Empacotar e publicar (CurseForge + GitHub Release)
-        if: ${{ env.CF_API_KEY != '' }}
-        uses: BigWigsMods/packager@v2
+      - uses: BigWigsMods/packager@v2
         env:
-          # CF_API_KEY vem do env do job. GITHUB_OAUTH usa o token automático.
           GITHUB_OAUTH: ${{ secrets.GITHUB_TOKEN }}
-          # --- Outras plataformas (opcional) ---
-          # WOWI_API_TOKEN: ${{ secrets.WOWI_API_TOKEN }}
-          # WAGO_API_TOKEN: ${{ secrets.WAGO_API_TOKEN }}
