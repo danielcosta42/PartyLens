@@ -178,8 +178,19 @@
 --     "dir 18, view 2"). Below PEX_ENOUGH links one name of each fan-out comes from the directory, and each exchange
 --     also asks PEX_DIR of its members, whose answers are links.
 --   * the item whose YELL found the bus dead waits in the queue; it was lost when nobody was known yet.
+-- v15 (chehulnet#20): A FAMILY CHANNEL NEVER HOLDS A LOW NUMBER. The game gives a channel joined the lowest free number, and
+-- a player's macros write to /1, /2...: Warpool's room was seen as 1, with LookingForGroup as 2 (2026-12-31), and a
+-- family channel at 2 out in the wild takes Trade's number in the next city. Now every family channel in the list, whoever
+-- joined it, is moved to SLOT_FROM or above with the swap Blizzard's own channel settings use, which takes empty numbers:
+-- right after joining, on every notice of a channel joined, on entering the world and on each tick. The player's
+-- channels keep their numbers. Where the game refuses an empty number, a family channel goes past the player's
+-- last one, and where not even that works, or it would be the only one, the client stays out of it.
+-- Also, a room in the player's list was seen as not joined (Warpool's footer, same day): one listed as disabled was
+-- tried once and never again, and a YELL answered with nothing counted as alive, which keeps rooms closed. Now a
+-- disabled one is read all the same (names in its list say we are in) and tried again every ROOM_RETRY, no answer is
+-- no verdict, a live YELL only keeps new rooms from being joined, and :RoomInfo(tag).why says why a room is not in.
 
-local VERSION = 14
+local VERSION = 15
 if _G.ChehulMesh and (_G.ChehulMesh.version or 0) >= VERSION then
     return
 end
@@ -241,7 +252,9 @@ M.DIR_PREFIX      = "ChehulNet" -- the directory channel: this plus the faction'
 -- ponytail: the password ships in every copy, so it keeps chat clients out, not a griefer who reads it.
 M.DIR_PASSWORD    = "chehulmesh"
 M.ROOM_PREFIX     = "ChehulRoom" -- v14: an addon's channel: this, its tag, the faction's initial and the ruleset
+M.SLOT_FROM       = 10  -- v15: the lowest number a family channel may keep in the player's list
 M.ROOM_TICK       = 20  -- v14: seconds between checks of each room
+M.ROOM_RETRY      = 300 -- v15: seconds before a room listed as disabled is left and joined again
 M.ROOM_READ       = 120 -- v14: a room's list is read again after this long...
 M.ROOM_READ_BIG   = 600 -- ...or this, with ROOM_BIG members or more: joins and leaves keep it anyway
 M.ROOM_BIG        = 50
@@ -718,7 +731,7 @@ local function Send(prefix, payload, dist, target, onPart)
             return false
         end
         if done and (r == nil or r == true or r == 0) then
-            M.probed[dist] = true
+            if r ~= nil then M.probed[dist] = true end -- v15: it went, but no answer is no verdict
             M.stats.ok = M.stats.ok + 1
             return true
         end
@@ -1392,6 +1405,104 @@ local function Disabled(name)
     return false
 end
 
+-- v15: the numbers of the player's list: [number] = true, the family's as { id, name }, the player's last one.
+local function Slots()
+    local taken, ours, last = {}, {}, 0
+    local list = GetChannelList and { pcall(GetChannelList) } or { false }
+    if not list[1] then return taken, ours, last end
+    for i = 2, #list - 2, 3 do
+        local id, name = tonumber(list[i]), list[i + 1]
+        if id then
+            taken[id] = true
+            local low = type(name) == "string" and not Secret(name) and name:lower() or ""
+            if low:sub(1, #M.DIR_PREFIX) == M.DIR_PREFIX:lower() or low:sub(1, #M.ROOM_PREFIX) == M.ROOM_PREFIX:lower() then
+                ours[#ours + 1] = { id = id, name = name }
+            elseif id > last then
+                last = id
+            end
+        end
+    end
+    return taken, ours, last
+end
+
+local function Swap(a, b)
+    local swap = C_ChatInfo and C_ChatInfo.SwapChatChannelsByChannelIndex
+    return swap ~= nil and pcall(swap, a, b)
+end
+
+-- The number a family channel goes to: the first free one from SLOT_FROM up, else the last free one past `id`.
+local function FreeSlot(taken, id)
+    local max = (Constants and Constants.ChatFrameConstants and Constants.ChatFrameConstants.MaxChatChannels) or 10
+    for n = M.SLOT_FROM, max do if not taken[n] then return n end end
+    for n = math.min(M.SLOT_FROM, max + 1) - 1, id + 1, -1 do if not taken[n] then return n end end
+end
+
+-- M.slot: tries that moved nothing. empty: into a free number; past: over a channel of the player's.
+M.slot = { empty = 0, past = 0 }
+local SLOT_TRIES = 3
+local ParkSoon
+local function Park()
+    local _, ours = Slots()
+    local low = false
+    for _, c in ipairs(ours) do
+        local known, now = pcall(GetChannelName, c.name) -- the ones before it may have moved it
+        if known and tonumber(now) and tonumber(now) > 0 then c.id = tonumber(now) end
+        if c.id < M.SLOT_FROM then
+            low = true
+            local taken, _, last = Slots()
+            local target = M.slot.empty < SLOT_TRIES and FreeSlot(taken, c.id) or nil
+            local kind = target and "empty" or "past"
+            if target then
+                Swap(c.id, target)
+            elseif c.id < last and M.slot.past < SLOT_TRIES then
+                for n = c.id, last - 1 do Swap(n, n + 1) end -- the player's keep their order
+            elseif c.id < last or last == 0 then
+                if LeaveChannelByName then pcall(LeaveChannelByName, c.name) end
+                kind = nil
+            else
+                kind = nil -- after all of the player's: as good as it gets
+            end
+            if kind then
+                local ok, id = pcall(GetChannelName, c.name)
+                if ok and tonumber(id) == c.id then
+                    M.slot[kind] = M.slot[kind] + 1
+                    ParkSoon(1)
+                else
+                    M.slot[kind] = 0
+                    M.stats.parked = (M.stats.parked or 0) + 1
+                end
+            end
+        end
+    end
+    if ours[1] and not low then M.slot.empty = 0 end -- the moves do work, however late they show
+end
+
+ParkSoon = function(seconds)
+    if M.slot.soon or not (C_Timer and C_Timer.After) then return end
+    M.slot.soon = true
+    C_Timer.After(seconds, function()
+        M.slot.soon = nil
+        Park()
+    end)
+end
+
+-- Joining would leave a family channel below the player's own for good.
+local function NoSlot()
+    if M.slot.empty < SLOT_TRIES then return false end
+    local taken, _, last = Slots()
+    if last == 0 then return true end
+    if M.slot.past < SLOT_TRIES then return false end
+    for n = 1, last do if not taken[n] then return true end end
+    return false
+end
+
+local function JoinHidden(name)
+    if NoSlot() then return end
+    pcall(JoinTemporaryChannel, name, M.DIR_PASSWORD)
+    Park() -- where the client numbers it at once
+    ParkSoon(1)
+end
+
 local function JoinDirectory()
     if not M.dir.on or M.dir.refused or not JoinTemporaryChannel or (IsInInstance and IsInInstance()) then return end
     -- v9: the name may come out otherwise once the game knows the rules (a ruleset read before it did): the old
@@ -1427,13 +1538,13 @@ local function JoinDirectory()
         if LeaveChannelByName then pcall(LeaveChannelByName, M.dir.channel) end
         if C_Timer and C_Timer.After then
             C_Timer.After(3, function()
-                if not M.dir.refused then pcall(JoinTemporaryChannel, M.dir.channel, M.DIR_PASSWORD) end
+                if not M.dir.refused then JoinHidden(M.dir.channel) end
             end)
         end
         return
     end
     if M.dir.rejoinAt and time() < M.dir.rejoinAt then return end -- the planned try is on its way
-    pcall(JoinTemporaryChannel, M.dir.channel, M.DIR_PASSWORD)
+    JoinHidden(M.dir.channel)
 end
 
 -- v7: the server's refusal of the directory's channel ends it for the session.
@@ -1624,7 +1735,8 @@ end
 
 RoomTick = function(room)
     -- where YELL works (Anniversary) the realm bus needs none; before the probe, on Forever, there is no time to lose
-    if M.probed.YELL or room.refused or M.rooms[room.tag] ~= room or not JoinTemporaryChannel or Leaving() then return end
+    room.why = room.refused or (Leaving() and "leaving") or nil
+    if room.why or M.rooms[room.tag] ~= room or not JoinTemporaryChannel then return end
     local want = RoomName(room)
     if room.channel ~= want then -- the first time, a lock, or a ruleset the game knew late
         if room.channel then
@@ -1632,11 +1744,13 @@ RoomTick = function(room)
             if ChannelIn(room.channel) and LeaveChannelByName then pcall(LeaveChannelByName, room.channel) end
         end
         RoomReset(room)
-        room.channel, room.retried, room.asked = want, nil, nil
+        room.channel, room.retried, room.asked = want, nil, nil -- v15: `retried` is when
         M.dir.past[want] = nil
     end
-    if ChannelIn(want) and not Disabled(want) then
-        room.joined = true
+    local disabled = Disabled(want)
+    -- v15: one still disabled after the retry is read all the same: a list with names in it says we are in
+    if ChannelIn(want) and (not disabled or room.joined or time() - (tonumber(room.retried) or 0) < M.ROOM_RETRY) then
+        if disabled and not room.joined then room.why = "disabled" else room.joined = true end
         local every = room.count >= M.ROOM_BIG and M.ROOM_READ_BIG or M.ROOM_READ
         local early = not room.at and (room.asks or 0) < 6
         if early or not room.askedAt or time() - room.askedAt >= every then ReadRoom(room) end
@@ -1644,18 +1758,19 @@ RoomTick = function(room)
         return
     end
     if room.joined then RoomReset(room) end
-    if IsInInstance and IsInInstance() then return end
-    if Disabled(want) and LeaveChannelByName then
-        if room.retried then return end
-        room.retried = true -- once: leave the dead entry and ask again; the server's answer decides
+    room.why = (IsInInstance and IsInInstance() and "instance") or (M.probed.YELL and "yell") or (NoSlot() and "slot") or "joining"
+    if room.why ~= "joining" then return end
+    if disabled and LeaveChannelByName then
+        room.retried = time() -- leave the dead entry and ask again; the server's answer decides
         pcall(LeaveChannelByName, want)
         return RoomSoon(room, 3)
     end
-    pcall(JoinTemporaryChannel, want, M.DIR_PASSWORD)
+    JoinHidden(want)
     if not room.asked then room.asked = true; RoomSoon(room, 3) end -- after that, at ROOM_TICK's pace
 end
 
 local function RoomTicks()
+    Park()
     for _, room in pairs(M.rooms) do RoomTick(room) end
 end
 
@@ -1686,7 +1801,7 @@ local function RoomRoster(index, count)
             end
             -- an empty answer before anybody, me included, is listed is no answer
             if (tonumber(count) or 0) > 0 then
-                room.names, room.count = names, n
+                room.names, room.count, room.joined, room.why = names, n, true, nil
                 if whole then room.at = time() end
                 if first and room.at then
                     RoomTell(room, nil, true)
@@ -1763,7 +1878,9 @@ end
 function M:RoomInfo(tag)
     local room = M.rooms[tag]
     if not room then return nil end
-    return { channel = room.channel, joined = room.joined, count = room.count, readAt = room.at, refused = room.refused }
+    local ok, slot = pcall(GetChannelName, room.channel)
+    return { channel = room.channel, joined = room.joined, count = room.count, readAt = room.at, refused = room.refused,
+        why = room.why, slot = room.channel and ok and tonumber(slot) or nil }
 end
 
 -- v13: leaving a guild: its members are peers like any other.
@@ -1883,6 +2000,7 @@ if M.dirFrame then
         elseif event == "CHAT_MSG_CHANNEL_NOTICE" or event == "CHAT_MSG_CHANNEL_NOTICE_USER" then
             OnNotice(a, d, i)
             RoomNotice(a, d, i)
+            if not Secret(a) and (a == "YOU_JOINED" or a == "YOU_CHANGED") then ParkSoon(0) end -- v15
         elseif event == "CHAT_MSG_SYSTEM" then
             OnSystem(a)
         elseif event == "CHAT_MSG_CHANNEL_JOIN" or event == "CHAT_MSG_CHANNEL_LEAVE" then
@@ -1895,6 +2013,7 @@ if M.dirFrame then
         elseif event == "LOGOUT_CANCEL" then
             M._stay()
         elseif event == "PLAYER_ENTERING_WORLD" and C_Timer and C_Timer.After then
+            ParkSoon(0) -- v15: a channel kept across a reload or a loading screen
             -- the game joins its own channels first; a join before them is lost
             C_Timer.After(12, JoinDirectory)
             C_Timer.After(12, RoomTicks)
