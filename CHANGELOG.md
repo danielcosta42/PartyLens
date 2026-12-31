@@ -5,6 +5,13 @@ Todas as mudanças relevantes do PartyLens. Formato baseado em
 
 ## [Unreleased]
 
+## [1.3.2]
+
+- **Rede mais leve e com mais alcance.** Com a lib ChehulNet v1.6.0, o PartyLens avisa a rede quando você desloga e
+  para de sussurrar para quem saiu. Quem não responde só é tentado de novo depois de 10 minutos ou mais, e os
+  sussurros respeitam o limite do servidor ("You are doing that too fast").
+- A caixa de senha do canal da rede não abre mais no login (no modo gamepad, cancele uma vez).
+
 ## [1.3.1]
 
 - **Acampamentos do Warmth pela rede.** Com a lib ChehulNet v1.4.0, o PartyLens passa adiante os anúncios de

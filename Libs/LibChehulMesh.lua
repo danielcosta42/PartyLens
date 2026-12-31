@@ -93,8 +93,79 @@
 -- v10 (chehulnet#9): Warmth, the family's campfire addon, announces a camp on the realm bus under ChehulCamp. The
 -- prefix joins the family's relayed prefixes, so a client that runs GuildOS, Lodestar or PartyLens and not Warmth
 -- still passes a camp's announce on. Low rate by design: one announce per camp every four minutes.
+-- v11 (chehulnet#11): someone took ChehulNetH and changed its password (CurseForge report, 2026-11-10). Besides the
+-- WRONG_PASSWORD notice the game fires CHANNEL_PASSWORD_REQUEST, and Blizzard's UI answers it with a password box,
+-- on each of our joins and on each login, when the game rejoins the channels saved at logout. v10 heard only the
+-- notice, so the box stayed. Now, for a channel whose name starts with DIR_PREFIX:
+--   * the box is closed at once and again a frame later, except in gamepad mode: closing a Blizzard dialog from an
+--     addon runs its close callbacks tainted, and in gamepad mode those include the gamepad's popup handler (the
+--     taint of guildos#315). There the player cancels it.
+--   * the directory's own channel steps to the next number, as WRONG_PASSWORD does (whichever comes first steps;
+--     the other finds the name already changed).
+--   * any other family channel (the faction-wide one of v5–v8, one this session moved away from) is left, so the
+--     game stops saving it and the next login asks nothing. Its notices stay out of the chat.
+-- v12 (guildos#393): GuildOS players on WoW: Forever saw a red "You are doing that too fast" (ERR_GENERIC_THROTTLE)
+-- while idle, and "No player named" lines in chat. The Forever server answers about 30 whispers a minute from one
+-- character with that error (measured in guildos#393), and refuses what came too fast; AGENTS.md said whispers outside
+-- instances had no throttle, which was wrong. v11 whispered unpaced: the realm flush (up to YELL_PER_FLUSH items x
+-- REALM_FANOUT names every REALM_INTERVAL), the relay (30 whispers a minute x RELAY_FANOUT, counted per message while
+-- an envelope of 2000 bytes is 8 parts on the wire), the peer exchange and ChehulNet's replies: 70 and more a minute
+-- at worst. ChatThrottleLib paces bytes a second, not whispers. Now:
+--   * ONE BUDGET for every whisper the mesh sends (realm flush, relay, peer exchange, :Whisper): WHISPER_BUDGET parts
+--     a minute (12; a host may set ChehulMesh.WHISPER_BUDGET), a part being one message on the wire (AceComm cuts a
+--     payload over 255 bytes into parts of 254). A token bucket of WHISPER_BURST parts refilled at the budget's pace,
+--     plus a log of the last 60 s that never lets a minute hold more than the budget (a message bigger than the whole
+--     budget goes only into an empty minute). Over budget a realm item waits in the queue (the newest per key still
+--     replaces it), a relay is dropped (stats.rlDrop), an exchange is skipped (stats.pexSkip), a budgeted :Whisper
+--     returns false (stats.wRefused).
+--   * THE ERROR ITSELF: UI_ERROR_MESSAGE with ERR_GENERIC_THROTTLE (the global string, or the message id through
+--     GetGameMessageInfo / LE_GAME_ERR_GENERIC_THROTTLE) pauses every mesh whisper for THROTTLE_PAUSE (60 s) and halves
+--     the budget (not below WHISPER_MIN); from the pause's end it wins one part a minute back every THROTTLE_RECOVER.
+--   * lower defaults: RELAY_BUDGET 30 -> 6, now in parts; REALM_FANOUT 3 -> 2.
+--   * M.whisperGate = function(target, parts, prefix) ... end: a host (GuildOS's WhisperQueue) may veto (false) or
+--     account each mesh whisper the budget lets through. A host's own :Whisper(prefix, payload, target) is charged to
+--     the budget (the mesh's own whispers wait while hosts fill it) but never refused nor gated: a host paces its own,
+--     and a host copy older than v12 cannot know a whisper might not go. :Whisper(prefix, payload, target, true) is
+--     one the family sends on its own account (ChehulNet v18's PONG, DIAGR, HELLO answers): budgeted, paused, gated.
+--   * "No player named": every mesh whisper, :Whisper too, marks its name tried for TRIED_SECONDS (60), refreshed when
+--     AceComm actually sends each part (a long ChatThrottleLib backlog sent parts after v11's 30 s), and the line
+--     matches whatever the server spells: hyphen or space, any case, with or without the realm. M:MarkTried(name)
+--     lets a host mark its own. The new filter goes through the shared table; v6–v11's stay installed but find their
+--     old table empty, so they hide nothing and act on nothing.
+--   * Stats(): wBudget, wUsed, wTokens, wPaused (seconds left), wSent (parts), wRefused, wGate, wThrottle, rlDrop,
+--     pexSkip, realmWait. M:WhisperBudget() returns the same live numbers.
+-- v13 (chehulnet#16): the life of a node. Nobody said goodbye, so a client that logged off stayed "fresh" for 15
+-- minutes and got realm items, relays and exchanges until one whisper hit "No player named"; and the exchange asked
+-- the peer asked longest ago, that is, names nobody confirmed first and the longest silent next. Now:
+--   * A NODE SAYS IT LEAVES: "PX1|b" on ChehulPeers, raw, to the guild, the group and the BYE_PEERS v13 peers it
+--     whispered last (they are who believes it is on), at PLAYER_CAMPING, PLAYER_QUITING or PLAYER_LOGOUT (not on a
+--     /reload). LOGOUT_CANCEL takes it back. While leaving it starts nothing. Older copies ignore the message, and a
+--     peer not known to run v13 is not whispered one: hearing it would only make an old copy think it is on.
+--   * WHAT THE GAME ALREADY SAYS counts too: "X has gone offline" and a member leaving the directory's channel (one
+--     that joins enters the list, with no new read). The not-found line is also read from the event itself: the chat
+--     filter runs only when some chat window shows system lines.
+--   * GONE: whoever left is not whispered for GONE_SECONDS, or until heard. Hosts hear it with :OnGone(key, fn).
+--   * BACKOFF: "No player named" keeps a name out for 10 minutes, then 20, 40... up to BAD_MAX; hearing it resets.
+--     What was known before the answer no longer counts as fresh afterwards.
+--   * ISLANDS: a client that knew anyone at all never tried a saved name again, and a few peers who only know each
+--     other stayed so: tools/chehulsim.lua showed 50 clients in some ten islands, a relayed item reaching 11% of
+--     them. Now, below PEX_ENOUGH links, one exchange in PEX_MIX goes to a saved name. RELAY_FANOUT 2 -> 3 (under the
+--     same RELAY_BUDGET).
+--   * THE EXCHANGE asks peers heard lately; names only passed on below PEX_ENOUGH links, or one time in PEX_MIX to
+--     keep the network mixed; with PEX_ENOUGH links it slows to one every PEX_SLOW. A sample carries only names heard
+--     within SAMPLE_TTL, and ends in ",|<mesh version>", which older copies drop as a bad name.
+--   * THE SAVED LIST is kept per faction and ruleset (an alt's names of another one never answer), without guild
+--     mates, STORE_MAX at most; STORE_LOAD are loaded, newest first; a name that does not answer loses a day of its
+--     three. One heard within RECENT_TTL (a /reload) is a link again at once.
+--   * THE REALM QUEUE goes in order of arrival, and an item not renewed for REALM_TTL is dropped (it waited out a
+--     whole dungeon and went anyway). The fan-out draws peers heard within RECENT_TTL first.
+--   * the roster's own spelling of a name stops being tried once RAW_TRIES of them found nobody; NF_LIMIT 20 -> 10;
+--     :Group uses INSTANCE_CHAT in an instance group; leaving a guild unmarks its members.
+--   * a budgeted :Whisper to a name known to be off returns false (stats.wGone). A host's own still always goes;
+--     it can ask :Online(name) first. :Peer(name), :Lifecycle(), :QueueSize() are for the backoffice.
+--   * Chehul99 (99Portals) joins the family's relayed prefixes.
 
-local VERSION = 10
+local VERSION = 13
 if _G.ChehulMesh and (_G.ChehulMesh.version or 0) >= VERSION then
     return
 end
@@ -135,6 +206,9 @@ do
     s.refused = s.refused or 0; s.dirSent = s.dirSent or 0
     s.nf = s.nf or 0
     s.rlIn = s.rlIn or 0; s.rlOut = s.rlOut or 0; s.rlFwd = s.rlFwd or 0; s.rlGuild = s.rlGuild or 0; s.rlDup = s.rlDup or 0
+    s.wSent = s.wSent or 0; s.wRefused = s.wRefused or 0; s.wGate = s.wGate or 0; s.wThrottle = s.wThrottle or 0
+    s.goneIn = s.goneIn or 0; s.byeOut = s.byeOut or 0; s.wGone = s.wGone or 0; s.realmStale = s.realmStale or 0
+    s.rlDrop = s.rlDrop or 0; s.pexSkip = s.pexSkip or 0; s.realmWait = s.realmWait or 0
 end
 M.dead   = M.dead or {}   -- [dist] = "InvalidChatType": a bus the game refused this session (v5)
 M.probed = M.probed or {} -- [dist] = true: the game took a raw send on it once, so it lives
@@ -147,7 +221,7 @@ M.YELL_GAP        = 2   -- seconds between individual YELLs within a flush. Publ
                         -- does NOT pace — so we space them ourselves.
 M.YELL_PER_FLUSH  = 4   -- max YELLs emitted per flush cycle; the remainder stays queued (coalesced)
 M.REALM_QUEUE_MAX = 40  -- hard cap on distinct queued realm items; new keys past this are dropped
-M.REALM_FANOUT    = 3   -- directory members a realm item goes to, by whisper, once YELL is dead
+M.REALM_FANOUT    = 2   -- names a realm item goes to, by whisper, once YELL is dead (v12: was 3)
 M.DIR_PREFIX      = "ChehulNet" -- the directory channel: this plus the faction's initial (A/H)
 -- ponytail: the password ships in every copy, so it keeps chat clients out, not a griefer who reads it.
 M.DIR_PASSWORD    = "chehulmesh"
@@ -160,11 +234,23 @@ M.DIR_FRESH       = 960 -- v9: members of a list older than this are not whisper
 M.DIR_FIRST_TRIES = 3   -- v9: list reads asked before the first one arrives, then at the DIR_READ pace
 M.DIR_MAX_NUM     = 5   -- v9: …2..…5 after a WRONG_PASSWORD or BANNED
 M.NF_WINDOW       = 600 -- v9: the brake's window, in seconds
-M.NF_LIMIT        = 20  -- v9: "No player named" in the window that put the brake on
-M.TRIED_SECONDS   = 30  -- seconds a "No player named" line for a name the directory whispered stays hidden
-M.BAD_SECONDS     = 600 -- seconds a name that answered "No player named" stays off the directory
-M.dir.tried = M.dir.tried or {} -- [whisper target] = GetTime() until which its not-found line is ours
+M.NF_LIMIT        = 10  -- v9 (v13: was 20): "No player named" in the window that put the brake on
+M.TRIED_SECONDS   = 60  -- seconds a "No player named" line for a name the mesh whispered stays hidden (v12: from
+                        -- each part AceComm actually sends)
+M.BAD_SECONDS     = 600 -- seconds a name that answered "No player named" is not whispered; doubles each time (v13)
+M.BAD_MAX         = 7200 -- v13: ...up to this
+M.GONE_SECONDS    = 600 -- v13: seconds a name that said it left is not whispered, unless heard
+M.RAW_TRIES       = 3   -- v13: roster spellings that may find nobody before they stop being tried
+M.REALM_TTL       = 900 -- v13: a queued realm item not renewed for this long is dropped
+M.BYE_PEERS       = 6   -- v13: peers whispered a goodbye at most
+M.LEAVE_SECONDS   = 30  -- v13: a logout asked for this long ago and still here was not one
+-- v12: [lowercase, hyphen as space, with and without the realm] = { till = clock, name = the spelling whispered }.
+-- v6–v11 kept [exact name] = GetTime() in M.dir.tried and their filters read it: emptied, so those hide nothing.
+M.dir.tries = M.dir.tries or {}
+M.dir.tried = {}
 M.dir.bad   = M.dir.bad or {}   -- [whisper target] = time() until which it is not picked
+M.dir.misses = M.dir.misses or {} -- v13: [whisper target] = "No player named" answers in a row
+M.dir.gone  = M.dir.gone or {}  -- v13: [whisper target] = true: in `bad` because it left, not because it was not found
 M.dir.raw   = M.dir.raw or {}   -- [spelling we whisper] = the roster's own spelling, when they differ
 M.dir.past  = M.dir.past or {}  -- v9: channel names this session moved away from (their notices stay out of chat)
 
@@ -181,6 +267,18 @@ M.HEARD_TTL     = 900    -- a peer heard within this is fresh
 M.NAMED_TTL     = 600    -- a name a peer passed on is fresh this long
 M.STORE_TTL     = 259200 -- saved names older than three days are dropped
 M.VIEW_MAX      = 300
+M.goneFns       = M.goneFns or {} -- v13: [key] = fn(name), from :OnGone
+M.RECENT_TTL    = 300    -- v13: heard within this is as good as on
+M.SAMPLE_TTL    = 300    -- v13: only names heard within this are passed on
+M.PEX_ENOUGH    = 12     -- v13: with this many links the exchange slows down...
+M.PEX_SLOW      = 180    -- ...to one every this many seconds
+M.PEX_MIX       = 4      -- v13: one exchange in this many looks further: a saved name while links are few, a name
+                         -- only passed on when they are enough
+M.STORE_LOAD    = 60     -- v13: saved names loaded, newest first
+M.STORE_MAX     = 200    -- v13: saved names kept per faction and ruleset
+M.STORE_PENALTY = 86400  -- v13: what a saved name that found nobody loses
+M.STORE_QUICK   = 5      -- v13: saved names tried one a minute; the next ones every STORE_SLOW
+M.STORE_SLOW    = 300
 
 -- v8: the relay.
 M.relay     = M.relay or {}
@@ -194,8 +292,8 @@ M.relayable = M.relayable or {}   -- [prefix] = true: a host takes relayed items
 M.pex.eager = M.pex.eager or { window = 0, used = 0 }
 M.RELAY_PREFIX       = "ChehulRelay"
 M.RELAY_HOPS         = 3    -- hops an item may still make after the first whisper
-M.RELAY_FANOUT       = 2    -- peers each relay passes an item on to
-M.RELAY_BUDGET       = 30   -- relay whispers a minute at most
+M.RELAY_FANOUT       = 3    -- peers each relay passes an item on to (v13: was 2; RELAY_BUDGET still caps it)
+M.RELAY_BUDGET       = 6    -- relay parts a minute at most (v12: was 30 whispers of any size)
 M.GUILD_RELAY_BUDGET = 6    -- guild relays a minute at most
 M.GUILD_RELAY_DELAY  = 3    -- a guild relay waits 0.5..this seconds, and drops when the guild already said it
 M.SEEN_TTL           = 900
@@ -205,11 +303,24 @@ M.PEX_EAGER          = 3    -- exchanges a minute with peers heard for the first
 M.RELAY_PER_ORIGIN   = 5    -- items of one claimed origin a client passes on a minute
 M.RELAY_PER_SENDER   = 10   -- items one whisperer (the real sender, not the claimed origin) gets passed on a minute
 -- What the family relays even where no host takes it (the opaque hop): GuildOS craft and recruitment, Lodestar quests
--- and races, PartyLens's board, ChehulNet's trace, Warmth's camps (v10). A host adds its own with :Relayable.
+-- and races, PartyLens's board, ChehulNet's trace, Warmth's camps (v10), 99Portals (v13). A host
+-- adds its own with :Relayable.
 M.FAMILY = { ChehulCraft = true, ChehulRecruit = true, ChehulQuest = true, LSRace = true, PartyLens = true,
-    ChehulTrace = true, ChehulCamp = true }
+    ChehulTrace = true, ChehulCamp = true, Chehul99 = true }
 -- Never relayed nor handed over relayed: what these carry rests on who sent it.
 M.CONTROL = { ChehulAlert = true, ChehulPing = true, ChehulPeers = true, ChehulProbe = true, ChehulRelay = true }
+
+-- v12: the whisper budget every mesh whisper shares (guildos#393: the Forever server throttles ~30 a minute).
+M.WHISPER_BUDGET   = 12  -- parts a minute; a host may lower or raise it (ChehulMesh.WHISPER_BUDGET = n)
+M.WHISPER_BURST    = 3   -- parts that may leave back to back after a quiet spell
+M.WHISPER_MIN      = 2   -- the halving after a throttle error stops here
+M.THROTTLE_PAUSE   = 60  -- seconds every mesh whisper waits after ERR_GENERIC_THROTTLE
+M.THROTTLE_RECOVER = 60  -- seconds for each part a minute the budget wins back after a halving
+M.PART_BYTES       = 254 -- AceComm: a payload over 255 bytes goes in parts of 254
+M.wb = M.wb or {}        -- tokens, at (clock), log { {clock, parts} } of the last 60 s, cut, pausedUntil, stepAt
+M.wb.log = M.wb.log or {}
+M.wb.cut = M.wb.cut or 0
+-- M.whisperGate = function(target, parts, prefix) return false end  -- a host's veto; nil by default
 
 -- ---------------------------------------------------------------------------
 -- Peers (v7)
@@ -231,6 +342,53 @@ local function IsMe(name)
     if type(first) ~= "string" or Secret(first) or Secret(second) then return false end
     local short = name:match("^[^%-]+") or name
     return short == first or (type(second) == "string" and short == first .. " " .. second)
+end
+
+-- v9: the ruleset, where the game has regional unique names (Forever); nil elsewhere (Anniversary, retail).
+local function Ruleset()
+    local unique = RegionalUniqueNamesEnabled
+    if type(unique) ~= "function" then return nil end
+    local ok, on = pcall(unique)
+    local rules, active = Enum and Enum.GameRule, C_GameRules and C_GameRules.IsGameRuleActive
+    if not ok or on ~= true or type(rules) ~= "table" or type(active) ~= "function" then return nil end
+    -- these names are not in the client's generated docs: if any is missing, keep the faction's name rather than
+    -- put every ruleset in "PvE" without a word (the DIAG's dirch shows which name a client uses)
+    if rules.HardcoreRuleset == nil or rules.RPRuleset == nil or rules.PvPRuleset == nil then return nil end
+    local function is(rule)
+        local done, yes = pcall(active, rules[rule])
+        return done and yes == true
+    end
+    if is("HardcoreRuleset") then return "HC" end
+    local rp, pvp = is("RPRuleset"), is("PvPRuleset")
+    return (rp and pvp and "RPPvP") or (rp and "RP") or (pvp and "PvP") or "PvE"
+end
+
+-- The faction's channel of v5–v8, and (v9) the one in use: plus the ruleset, plus a number after a lock.
+local function FactionName()
+    local faction = UnitFactionGroup and UnitFactionGroup("player")
+    return M.DIR_PREFIX .. ((type(faction) == "string" and faction ~= "") and faction:sub(1, 1) or "N")
+end
+
+-- v13: the saved tables, one per host, each cut to this faction and ruleset: t["@H:PvE"][name] = time(). An older copy
+-- drops a key whose value is not a number, so going back to one only loses the list.
+local function Stores()
+    local out, scope = {}, "@" .. FactionName():sub(-1) .. ":" .. (Ruleset() or (GetRealmName and GetRealmName()) or "")
+    for _, fn in ipairs(M.stores) do
+        local ok, t = pcall(fn)
+        if ok and type(t) == "table" then
+            if type(t[scope]) ~= "table" then t[scope] = {} end
+            out[#out + 1] = { all = t, mine = t[scope] }
+        end
+    end
+    return out
+end
+
+-- A saved name's time changed by fn(at); nil forgets it.
+local function Restamp(name, fn)
+    for _, st in ipairs(Stores()) do
+        local at = st.mine[name]
+        if type(at) == "number" then st.mine[name] = fn(at) end
+    end
 end
 
 local function Usable(name)
@@ -271,6 +429,7 @@ local function Learn(name, how, dist)
     if type(name) ~= "string" or Secret(name) or name == "" or #name > 48 or name:find("[,|]") then return end
     name = WhisperName(name)
     if IsMe(name) then return end
+    if how == "named" and not Usable(name) then return end -- v13: hearsay does not bring back who left
     local now, v = time(), M.view[name]
     if not v then
         local count, oldest, oldestAt = 0, nil, nil
@@ -289,13 +448,90 @@ local function Learn(name, how, dist)
     end
     local new = not v.heard or now - v.heard > M.HEARD_TTL
     v.heard = now
-    M.dir.bad[name] = nil -- it is online: an old "No player named" no longer counts
+    M.dir.bad[name], M.dir.misses[name], M.dir.gone[name] = nil, nil, nil -- it is online: what it was no longer counts
     if dist == "GUILD" then v.guild = true end
     if new and not v.guild and M._eagerPex then M._eagerPex(name) end
-    for _, fn in ipairs(M.stores) do
-        local ok, t = pcall(fn)
-        if ok and type(t) == "table" then t[name] = now end
+    if not v.guild and now - (v.saved or 0) >= 60 then -- the guild is heard on GUILD at login: no need to save it
+        v.saved = now
+        for _, st in ipairs(Stores()) do st.mine[name] = now end
     end
+end
+
+-- v13: `name` is off: nothing known about it counts as fresh, it leaves the directory's list, and the hosts hear it.
+local function Forget(name)
+    local v = M.view[name]
+    if v then v.heard, v.named, v.told = nil, nil, nil end
+    local kept = {}
+    for _, n in ipairs(M.dir.names) do
+        if n ~= name then kept[#kept + 1] = n end
+    end
+    M.dir.names, M.dir.count = kept, #kept
+    for _, fn in pairs(M.goneFns) do pcall(fn, name) end
+end
+
+-- v13: it said so itself, or the game did. Not a miss: it counts neither in the brake nor in the backoff.
+local function Gone(name)
+    if type(name) ~= "string" or Secret(name) or name == "" then return end
+    name = WhisperName(name)
+    if IsMe(name) then return end
+    local now = time()
+    if not M.dir.gone[name] then M.stats.goneIn = M.stats.goneIn + 1 end
+    M.dir.bad[name] = math.max(M.dir.bad[name] or 0, now + M.GONE_SECONDS)
+    M.dir.gone[name] = true
+    Restamp(name, function(at) return math.min(at, now - M.RECENT_TTL - 1) end) -- a lead for later, not a link
+    Forget(name)
+end
+
+-- v13: fn(name) when a client leaves (said so, or found off). One per key, so a newer copy replaces an older one's.
+function M:OnGone(key, fn)
+    if key ~= nil and (fn == nil or type(fn) == "function") then M.goneFns[key] = fn end
+end
+
+-- v13: true for one heard within RECENT_TTL, false for one that left or was not found, nil when nobody knows.
+function M:Online(name)
+    if type(name) ~= "string" or Secret(name) then return nil end
+    name = WhisperName(name)
+    if not Usable(name) then return false end
+    local v = M.view[name]
+    if v and v.heard and time() - v.heard <= M.RECENT_TTL then return true end
+    return nil
+end
+
+-- "heard", "named" (passed on), "saved" (from an earlier session), "gone" (left), "missing" (no such player on), "old".
+local function State(name, v, now)
+    if not Usable(name) then return M.dir.gone[name] and "gone" or "missing" end
+    if not v then return nil end
+    if Heard(v, now) then return "heard" end
+    if v.named and now - v.named <= M.NAMED_TTL then return "named" end
+    return v.stored and not v.asked and "saved" or "old"
+end
+
+-- v13: what is known of a name, a copy: { state, heard, named, asked, stored, guild, tags, mv, misses, till }, or nil.
+function M:Peer(name)
+    if type(name) ~= "string" or Secret(name) then return nil end
+    name = WhisperName(name)
+    local v = M.view[name]
+    local state = State(name, v, time())
+    if not state then return nil end
+    v = v or {}
+    return { state = state, heard = v.heard, named = v.named, asked = v.asked, stored = v.stored, guild = v.guild,
+        tags = v.tags, mv = v.mv, misses = M.dir.misses[name] or 0, till = not Usable(name) and M.dir.bad[name] or nil }
+end
+
+-- v13: how many names are in each state.
+function M:Lifecycle()
+    local out, now = { heard = 0, named = 0, saved = 0, gone = 0, missing = 0, old = 0 }, time()
+    for name, v in pairs(M.view) do
+        local state = State(name, v, now)
+        out[state] = out[state] + 1
+    end
+    for name in pairs(M.dir.bad) do
+        if not M.view[name] and not Usable(name) then
+            local state = State(name, nil, now)
+            out[state] = out[state] + 1
+        end
+    end
+    return out
 end
 
 -- The fresh peers outside my guild: who a realm item may go to. With `tag`, only those whose HELLO named it (v8).
@@ -408,7 +644,7 @@ local INVALID = RESULT and RESULT.InvalidChatType
 local PROBE = { SAY = true, YELL = true }
 local StartDirectory -- defined with the directory below
 
-local function Send(prefix, payload, dist, target)
+local function Send(prefix, payload, dist, target, onPart)
     if M.dead[dist] then M.stats.refused = M.stats.refused + 1; return false end
     if not AceComm then M.stats.fail = M.stats.fail + 1; return false end
     Ensure(prefix)
@@ -430,11 +666,199 @@ local function Send(prefix, payload, dist, target)
         end
         -- a throttle, a lockdown, anything else is no verdict: AceComm queues it as before
     end
-    local ok = pcall(AceComm.SendCommMessage, COMM, prefix, payload, dist, target, "NORMAL")
+    local ok = pcall(AceComm.SendCommMessage, COMM, prefix, payload, dist, target, "NORMAL", onPart)
     if ok then M.stats.ok = M.stats.ok + 1 else M.stats.fail = M.stats.fail + 1 end
     return ok
 end
 M.SendAddon = Send -- back-compat alias
+
+-- ---------------------------------------------------------------------------
+-- v12: "No player named" for names the mesh whispered, whatever spelling the server answers with
+-- ---------------------------------------------------------------------------
+local function Clock()
+    return (GetTime and GetTime()) or time()
+end
+
+-- The keys a name is known by: lowercase with hyphens as spaces ("First-Surname" and "First Surname" alike), and the
+-- same without a trailing "-Realm" when it has one.
+local function NameKeys(name)
+    local full = (name:lower():gsub("%-", " "))
+    local bare = name:match("^(.-)%-[^%-]+$")
+    if bare and bare ~= "" then return full, (bare:lower():gsub("%-", " ")) end
+    return full, nil
+end
+
+local function InstallNotFound()
+    if M.dir.nfRoute then return end
+    local add = (ChatFrameUtil and ChatFrameUtil.AddMessageEventFilter) or ChatFrame_AddMessageEventFilter
+    if not add then return end
+    M.dir.nfRoute = true
+    -- through the shared table, so a newer copy's matching takes over this filter
+    pcall(add, "CHAT_MSG_SYSTEM", function(...) return M._hideNotFound(...) end)
+end
+
+-- A name whispered (or about to be): its not-found line, within TRIED_SECONDS, is the mesh's.
+local function MarkTried(name)
+    if type(name) ~= "string" or Secret(name) or name == "" then return end
+    InstallNotFound()
+    local e = { till = Clock() + M.TRIED_SECONDS, name = name }
+    local full, bare = NameKeys(name)
+    M.dir.tries[full] = e
+    if bare then M.dir.tries[bare] = e end
+end
+
+-- The entry for the name of a not-found line, while it lasts.
+local function TriedEntry(name)
+    local full, bare = NameKeys(name)
+    local e = M.dir.tries[full] or (bare and M.dir.tries[bare]) or nil
+    if e and Clock() <= e.till then return e end
+    return nil
+end
+
+function M:MarkTried(name) MarkTried(name) end
+function M:Tried(name) return type(name) == "string" and not Secret(name) and TriedEntry(name) ~= nil end
+
+-- ---------------------------------------------------------------------------
+-- v12: the whisper budget
+-- ---------------------------------------------------------------------------
+local function Parts(payload)
+    local n = type(payload) == "number" and payload or #payload
+    if n <= 255 then return 1 end
+    return math.ceil(n / M.PART_BYTES)
+end
+M.Parts = Parts
+
+-- Parts a minute allowed now: the host's budget less what a throttle error cut, never below WHISPER_MIN.
+local function Budget()
+    local full = tonumber(M.WHISPER_BUDGET) or 12
+    return math.max(math.min(M.WHISPER_MIN, full), full - (M.wb.cut or 0))
+end
+
+local function Refill(t)
+    local b = M.wb
+    if (b.cut or 0) > 0 then
+        b.stepAt = b.stepAt or t
+        while b.cut > 0 and t - b.stepAt >= M.THROTTLE_RECOVER do
+            b.cut, b.stepAt = b.cut - 1, b.stepAt + M.THROTTLE_RECOVER
+        end
+    end
+    local budget = Budget()
+    local burst = math.min(M.WHISPER_BURST, budget)
+    if not b.tokens then b.tokens, b.at = burst, t end
+    local dt = t - (b.at or t)
+    if dt > 0 then b.tokens = math.min(burst, b.tokens + dt * budget / 60) end
+    b.at = t
+    local kept = {}
+    for _, e in ipairs(b.log) do
+        if t - e[1] < 60 then kept[#kept + 1] = e end
+    end
+    b.log = kept
+end
+
+local function UsedParts()
+    local n = 0
+    for _, e in ipairs(M.wb.log) do n = n + e[2] end
+    return n
+end
+
+local function Paused(t)
+    local till = M.wb.pausedUntil
+    return till ~= nil and t < till
+end
+
+-- Whether the budget lets `parts` go now: not paused, a whole token in the bucket (a bigger message goes into debt),
+-- and room in the last 60 s.
+local function Room(parts, t)
+    t = t or Clock()
+    if Paused(t) then return false end
+    Refill(t)
+    if M.wb.tokens < 1 then return false end
+    local used = UsedParts()
+    return used == 0 or used + parts <= Budget()
+end
+
+local function Charge(parts, t)
+    local b = M.wb
+    b.tokens = (b.tokens or 0) - parts
+    b.log[#b.log + 1] = { t, parts }
+    M.stats.wSent = M.stats.wSent + parts
+end
+
+-- Every whisper of the mesh. `paced`: a host's own (it paces it), so it is charged and never refused nor gated.
+-- Returns whether it went, and why not ("budget", "gate", "gone", or nil for a transport failure).
+local function Whisper(prefix, payload, target, paced)
+    local parts, t = Parts(payload), Clock()
+    if paced then
+        Refill(t)
+    else
+        -- v13: known to be off. The roster's own spelling is the one try left after the plain one found nobody.
+        local plain = WhisperName(target)
+        if not Usable(target) or (not Usable(plain) and M.dir.raw[plain] ~= target) then
+            M.stats.wGone = M.stats.wGone + 1
+            return false, "gone"
+        end
+        if not Room(parts, t) then
+            M.stats.wRefused = M.stats.wRefused + 1
+            return false, "budget"
+        end
+        local gate = M.whisperGate
+        if type(gate) == "function" then
+            local ok, yes = pcall(gate, target, parts, prefix)
+            if ok and yes == false then
+                M.stats.wGate = M.stats.wGate + 1
+                return false, "gate"
+            end
+        end
+    end
+    Charge(parts, t)
+    MarkTried(target)
+    local v = M.view[WhisperName(target)]
+    if v then v.told = time() end -- v13: it believes I am on from now: who a goodbye goes to
+    -- each part AceComm hands the server starts the not-found window again: a backlog may send it late
+    return Send(prefix, payload, "WHISPER", target, function() MarkTried(target) end)
+end
+
+-- v12: ERR_GENERIC_THROTTLE, from the global string or the message id; secrets are no answer.
+local function IsThrottle(id, msg)
+    local text = ERR_GENERIC_THROTTLE
+    for _, v in ipairs({ msg or false, id or false }) do
+        if type(v) == "string" and not Secret(v) and type(text) == "string" and v == text then return true end
+    end
+    if type(id) == "number" and not Secret(id) then
+        if type(LE_GAME_ERR_GENERIC_THROTTLE) == "number" and id == LE_GAME_ERR_GENERIC_THROTTLE then return true end
+        if GetGameMessageInfo then
+            local ok, name = pcall(GetGameMessageInfo, id)
+            if ok and type(name) == "string" and not Secret(name) and name == "ERR_GENERIC_THROTTLE" then return true end
+        end
+    end
+    return false
+end
+
+-- The server said too fast: every mesh whisper waits THROTTLE_PAUSE, and the budget halves (once per pause; another
+-- error while paused only makes the pause longer). It wins one part a minute back from the pause's end.
+local function OnThrottle()
+    local b, t = M.wb, Clock()
+    M.stats.wThrottle = M.stats.wThrottle + 1
+    Refill(t)
+    if not Paused(t) then
+        local full = tonumber(M.WHISPER_BUDGET) or 12
+        b.cut = math.max(0, full - math.max(M.WHISPER_MIN, math.floor(Budget() / 2)))
+    end
+    b.pausedUntil = t + M.THROTTLE_PAUSE
+    b.stepAt = b.pausedUntil
+    b.tokens = 0
+end
+M._onThrottle = OnThrottle
+
+function M:WhisperBudget()
+    local t = Clock()
+    Refill(t)
+    local till = M.wb.pausedUntil
+    return {
+        budget = Budget(), used = UsedParts(), tokens = M.wb.tokens,
+        paused = (till and t < till) and math.ceil(till - t) or 0,
+    }
+end
 
 -- Re-register (with AceComm) any handlers carried over from an upgraded older instance,
 -- so receive keeps working even if the addon that registered them isn't reloaded.
@@ -471,6 +895,9 @@ end
 
 function M:Group(prefix, payload)
     if IsInGroup and not IsInGroup() then return false end
+    if LE_PARTY_CATEGORY_INSTANCE and IsInGroup and IsInGroup(LE_PARTY_CATEGORY_INSTANCE) then -- v13
+        return Send(prefix, payload, "INSTANCE_CHAT")
+    end
     return Send(prefix, payload, (IsInRaid and IsInRaid()) and "RAID" or "PARTY")
 end
 
@@ -483,9 +910,14 @@ function M:Yell(prefix, payload)
     return Send(prefix, payload, "YELL")
 end
 
-function M:Whisper(prefix, payload, target)
-    if not target or target == "" then return false end
-    return Send(prefix, payload, "WHISPER", target)
+-- v12: its name is marked tried, and its parts are charged to the shared budget, so the mesh's own whispers wait
+-- while a host's fill it. A host's whisper is never refused: GuildOS paces its own (WhisperQueue) and counts on what
+-- it hands over going, and a copy of a host older than v12 cannot know it might not. `budgeted` (true): a whisper the
+-- mesh family sends on its own account (ChehulNet's PONG, DIAGR and HELLO answers), under the budget, the throttle
+-- pause and the host's gate like the mesh's own; false when it did not go.
+function M:Whisper(prefix, payload, target, budgeted)
+    if type(target) ~= "string" or target == "" or type(payload) ~= "string" then return false end
+    return (Whisper(prefix, payload, target, not budgeted))
 end
 
 -- Realm-wide (zone-wide via YELL): queue coalesced by key; flushed paced + capped.
@@ -498,19 +930,48 @@ function M:Realm(prefix, payload, coalesceKey, relay)
     -- caller (per-node/per-listing WITHOUT a stable coalesceKey — its key falls back to
     -- the payload, so every item is distinct) pile up and spam the chat-rate limit.
     -- Updates to an already-queued key always pass; brand-new keys are dropped when full.
-    if not M._realmQueue[key] then
+    local queued = M._realmQueue[key]
+    if not queued then
         if M._realmQueueCount >= M.REALM_QUEUE_MAX then
             M.stats.realmDropped = M.stats.realmDropped + 1
             return
         end
         M._realmQueueCount = M._realmQueueCount + 1
     end
-    M._realmQueue[key] = { prefix = prefix, payload = payload, relay = relay }
+    -- v13: a renewed item keeps its place in the line (`seq`) and starts its REALM_TTL again (`at`)
+    M._realmSeq = (M._realmSeq or 0) + 1
+    M._realmQueue[key] = { prefix = prefix, payload = payload, relay = relay, at = time(),
+        seq = queued and queued.seq or M._realmSeq }
     M.stats.realmQueued = M.stats.realmQueued + 1
 end
 
--- An instance or a chat lockdown holds whispers back.
+-- v13: items waiting to go out on the realm bus.
+function M:QueueSize() return M._realmQueueCount end
+
+-- v13: the key of the item queued first; the ones nobody renewed for REALM_TTL are dropped on the way.
+local function NextItem()
+    local now, first, seq = time(), nil, nil
+    for key, item in pairs(M._realmQueue) do
+        if now - (item.at or now) > M.REALM_TTL then
+            M._realmQueue[key] = nil
+            M._realmQueueCount = M._realmQueueCount - 1
+            M.stats.realmStale = M.stats.realmStale + 1
+        elseif not seq or (item.seq or 0) < seq then
+            first, seq = key, item.seq or 0
+        end
+    end
+    return first
+end
+
+-- v13: a logout asked for a moment ago; nothing new starts, since an answer would find nobody.
+local function Leaving()
+    return M.leaving ~= nil and Clock() - M.leaving < M.LEAVE_SECONDS
+end
+function M:Leaving() return Leaving() end
+
+-- An instance, a chat lockdown or a logout under way (v13) holds whispers back.
 local function Quiet()
+    if Leaving() then return true end
     if IsInInstance and IsInInstance() then return true end
     local lockdown = C_ChatInfo and C_ChatInfo.InChatMessagingLockdown
     return (lockdown and lockdown()) and true or false
@@ -531,7 +992,7 @@ end
 -- directory first (v8), names only passed on fill what is missing. `want(name)` narrows the choice.
 -- v9: the directory only fills, from a list read within DIR_FRESH; with the brake on, heard peers only.
 local function Pick(k, want, except)
-    local now, seen, sure, named, out = time(), {}, {}, {}, {}
+    local now, seen, recent, sure, named, out = time(), {}, {}, {}, {}, {}
     local braked = Tripped()
     if except then for _, n in ipairs(except) do seen[n] = true end end
     local function add(name, list)
@@ -539,14 +1000,15 @@ local function Pick(k, want, except)
     end
     for _, name in ipairs(M:Peers()) do
         local v = M.view[name]
-        if Heard(v, now) then add(name, sure) elseif not braked then add(name, named) end
+        if v.heard and now - v.heard <= M.RECENT_TTL then add(name, recent) -- v13: the likeliest to still be on
+        elseif Heard(v, now) then add(name, sure) elseif not braked then add(name, named) end
     end
     if not braked and DirFresh() then
         for _, name in ipairs(M.dir.names) do
             if not (M.view[name] and M.view[name].guild) then add(name, named) end -- the guild gets it on GUILD
         end
     end
-    for _, pool in ipairs({ sure, named }) do
+    for _, pool in ipairs({ recent, sure, named }) do
         while #pool > 0 and #out < k do
             out[#out + 1] = table.remove(pool, math.random(1, #pool))
         end
@@ -555,9 +1017,9 @@ local function Pick(k, want, except)
 end
 
 -- A whisper to a name that may have logged off: its "No player named" line, if one comes, is hidden and acted on.
+-- v12: every mesh whisper does so now, under the budget (Whisper above).
 local function WhisperTried(prefix, payload, name)
-    M.dir.tried[name] = (GetTime and GetTime() or 0) + M.TRIED_SECONDS
-    return Send(prefix, payload, "WHISPER", name)
+    return Whisper(prefix, payload, name)
 end
 
 -- ---------------------------------------------------------------------------
@@ -573,11 +1035,14 @@ local function MyName()
     return first
 end
 
-local function Spend(b, limit)
+-- `cost` (v12: parts for the relay; 1 by default) out of `limit` a minute. A cost bigger than the limit goes only
+-- into an empty minute.
+local function Spend(b, limit, cost)
+    cost = cost or 1
     local now = time()
     if now - b.window >= 60 then b.window, b.used = now, 0 end
-    if b.used >= limit then return false end
-    b.used = b.used + 1
+    if b.used >= limit or (b.used > 0 and b.used + cost > limit) then return false end
+    b.used = b.used + cost
     return true
 end
 
@@ -684,10 +1149,20 @@ local function OnRelay(payload, sender, dist)
         end)
     end
     if hops < 1 then return end
+    -- v12: a relay the budgets cannot pay for now is dropped, not queued: the item already reached me and my guild
+    local envelope = Envelope(id, hops - 1, origin, prefix, inner)
+    local parts = Parts(envelope)
     for _, name in ipairs(Pick(M.RELAY_FANOUT, IsV8, { via, origin })) do
-        if not Spend(M.relay.budget, M.RELAY_BUDGET) then break end
-        if WhisperTried(M.RELAY_PREFIX, Envelope(id, hops - 1, origin, prefix, inner), name) then
-            M.stats.rlFwd = M.stats.rlFwd + 1
+        if not Spend(M.relay.budget, M.RELAY_BUDGET, parts) then
+            M.stats.rlDrop = M.stats.rlDrop + 1
+        else
+            local ok, why = WhisperTried(M.RELAY_PREFIX, envelope, name)
+            if ok then
+                M.stats.rlFwd = M.stats.rlFwd + 1
+            elseif why then
+                M.relay.budget.used = math.max(0, M.relay.budget.used - parts) -- nothing went: nothing paid
+                M.stats.rlDrop = M.stats.rlDrop + 1
+            end
         end
     end
 end
@@ -702,26 +1177,51 @@ local function EmitNextYell(sent)
         M._draining = false
         return
     end
-    local key = next(M._realmQueue)
+    local key = NextItem()
     if not key then
         M._draining = false
         return
     end
     local item = M._realmQueue[key]
+    -- v12: where it would go by whisper, an item the budget cannot pay one whisper of waits in the queue (a newer
+    -- one of its key still replaces it) and the flush stops until the next cycle
+    local function wait()
+        if not M._realmQueue[key] then
+            M._realmQueue[key] = item
+            M._realmQueueCount = M._realmQueueCount + 1
+        end
+        M.stats.realmWait = M.stats.realmWait + 1
+        M._draining = false
+    end
+    if not CanYell() and not Room(Parts(#item.payload + (item.relay and 100 or 0))) then
+        M.stats.realmWait = M.stats.realmWait + 1
+        M._draining = false
+        return
+    end
     M._realmQueue[key] = nil
     M._realmQueueCount = M._realmQueueCount - 1
     if CanYell() and Send(item.prefix, item.payload, "YELL") then
         M.stats.yell = M.stats.yell + 1
         M.stats.realmSent = M.stats.realmSent + 1
     elseif CanWhisperWide() then -- the yell just found the bus dead, or it was already
+        if not Room(Parts(#item.payload + (item.relay and 100 or 0))) then return wait() end
         local envelope = item.relay and NewEnvelope(item)
+        local went, held = 0, false
         for _, name in ipairs(Pick(M.REALM_FANOUT)) do
             local wrapped = envelope and IsV8(name)
-            if WhisperTried(wrapped and M.RELAY_PREFIX or item.prefix, wrapped and envelope or item.payload, name) then
+            local ok, why = WhisperTried(wrapped and M.RELAY_PREFIX or item.prefix, wrapped and envelope or item.payload, name)
+            if ok then
+                went = went + 1
                 M.stats.dirSent = M.stats.dirSent + 1
                 if wrapped then M.stats.rlOut = M.stats.rlOut + 1 end
+            elseif why == "budget" then
+                held = true
+                break -- the rest of the fan-out is not paid for: the next names get it from the relay or the next round
+            elseif why == "gate" then
+                held = true
             end
         end
+        if went == 0 and held then return wait() end
         M.stats.realmSent = M.stats.realmSent + 1
     end
     if next(M._realmQueue) and C_Timer and C_Timer.After then
@@ -753,31 +1253,6 @@ M.FlushRealm = FlushRealm
 -- v9: a list dropped (another channel now): the next check reads the new one, as on joining.
 local function DropList()
     M.dir.names, M.dir.count, M.dir.index, M.dir.at, M.dir.asks, M.dir.askedAt = {}, 0, nil, nil, nil, nil
-end
-
--- v9: the ruleset, where the game has regional unique names (Forever); nil elsewhere (Anniversary, retail).
-local function Ruleset()
-    local unique = RegionalUniqueNamesEnabled
-    if type(unique) ~= "function" then return nil end
-    local ok, on = pcall(unique)
-    local rules, active = Enum and Enum.GameRule, C_GameRules and C_GameRules.IsGameRuleActive
-    if not ok or on ~= true or type(rules) ~= "table" or type(active) ~= "function" then return nil end
-    -- these names are not in the client's generated docs: if any is missing, keep the faction's name rather than
-    -- put every ruleset in "PvE" without a word (the DIAG's dirch shows which name a client uses)
-    if rules.HardcoreRuleset == nil or rules.RPRuleset == nil or rules.PvPRuleset == nil then return nil end
-    local function is(rule)
-        local done, yes = pcall(active, rules[rule])
-        return done and yes == true
-    end
-    if is("HardcoreRuleset") then return "HC" end
-    local rp, pvp = is("RPRuleset"), is("PvPRuleset")
-    return (rp and pvp and "RPPvP") or (rp and "RP") or (pvp and "PvP") or "PvE"
-end
-
--- The faction's channel of v5–v8, and (v9) the one in use: plus the ruleset, plus a number after a lock.
-local function FactionName()
-    local faction = UnitFactionGroup and UnitFactionGroup("player")
-    return M.DIR_PREFIX .. ((type(faction) == "string" and faction ~= "") and faction:sub(1, 1) or "N")
 end
 
 local function ChannelName()
@@ -894,7 +1369,8 @@ local function OnRoster(displayIndex, count)
             local raw = M.dir.raw[spelled]
             if Usable(spelled) then
                 names[#names + 1] = spelled
-            elseif raw and Usable(raw) then -- the plain spelling found nobody: the roster's own one, while it lasts
+            elseif raw and Usable(raw) and (M.dir.rawMisses or 0) < M.RAW_TRIES then
+                -- the plain spelling found nobody: the roster's own one, while it lasts
                 names[#names + 1] = raw
             end
         end
@@ -902,45 +1378,85 @@ local function OnRoster(displayIndex, count)
     M.dir.names, M.dir.count, M.dir.at = names, #names, time()
 end
 
--- A name the directory whispered answered "No player named": it leaves the list now and is not picked for
--- BAD_SECONDS. A plain "First Surname" the roster gave with a realm gets one try in the roster's spelling.
+-- A name the mesh whispered answered "No player named": it is not whispered for BAD_SECONDS, twice as long each time in
+-- a row (v13), and leaves the directory's list. A plain "First Surname" the roster gave with a realm gets one try in
+-- the roster's spelling, until RAW_TRIES of those found nobody (v13).
 local function Unreachable(name)
-    local till = M.dir.bad[name]
-    if till and time() <= till then return end -- every chat window runs the filter: act once
-    M.dir.bad[name] = time() + M.BAD_SECONDS
+    if not Usable(name) then return end -- every chat window runs the filter, and a long message gets a line per part
+    local miss = (M.dir.misses[name] or 0) + 1
+    M.dir.misses[name], M.dir.gone[name] = miss, nil
+    M.dir.bad[name] = time() + math.min(M.BAD_MAX, M.BAD_SECONDS * 2 ^ math.min(miss - 1, 10))
     M.nf[#M.nf + 1] = time() -- v9: the brake counts it
     M.stats.nf = M.stats.nf + 1
-    local names, kept = M.dir.names, {}
-    for _, n in ipairs(names) do
-        if n ~= name then kept[#kept + 1] = n end
-    end
+    Restamp(name, function(at) return at - M.STORE_PENALTY end)
+    local listed = false
+    for _, n in ipairs(M.dir.names) do listed = listed or n == name end
+    Forget(name)
+    if WhisperName(name) ~= name then M.dir.rawMisses = (M.dir.rawMisses or 0) + 1 end
     local raw = M.dir.raw[name]
-    if raw and raw ~= name and Usable(raw) then kept[#kept + 1] = raw end
-    M.dir.names, M.dir.count = kept, #kept
+    if listed and raw and raw ~= name and Usable(raw) and (M.dir.rawMisses or 0) < M.RAW_TRIES then
+        M.dir.names[#M.dir.names + 1] = raw
+        M.dir.count = #M.dir.names
+    end
 end
 
-local notFound -- ERR_CHAT_PLAYER_NOT_FOUND_S as a pattern; false when the client has no such string
-local function NotFoundName(msg)
-    if notFound == nil then
-        local fmt = ERR_CHAT_PLAYER_NOT_FOUND_S
-        notFound = false
-        if type(fmt) == "string" and fmt:find("%s", 1, true) then
-            local p = fmt:gsub("[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0")
-            notFound = "^" .. p:gsub("%%%%s", "(.+)") .. "$"
-        end
+-- The name in a system line the client formats from `fmt` ("... %s ..."), or nil.
+local patterns = {}
+local function NameIn(msg, fmt)
+    if type(fmt) ~= "string" or not fmt:find("%s", 1, true) then return nil end
+    if not patterns[fmt] then
+        local p = fmt:gsub("[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0")
+        patterns[fmt] = "^" .. p:gsub("%%%%s", "(.+)") .. "$"
     end
-    return notFound and msg:match(notFound) or nil
+    return msg:match(patterns[fmt])
 end
 
 -- The client's "No player named X" line, for X the directory whispered a moment ago: nobody's business in a
 -- chat window. Anyone else's line passes untouched.
+-- v12: any spelling of a name any mesh whisper went to (TriedEntry); the spelling whispered is the one acted on.
 local function HideNotFound(_, _, msg)
-    if Secret(msg) or type(msg) ~= "string" or not next(M.dir.tried) then return false end
-    local name = NotFoundName(msg)
-    local till = name and M.dir.tried[name]
-    if not till or (GetTime and GetTime() or 0) > till then return false end
-    Unreachable(name)
+    if Secret(msg) or type(msg) ~= "string" or not next(M.dir.tries) then return false end
+    local name = NameIn(msg, ERR_CHAT_PLAYER_NOT_FOUND_S)
+    local e = name and TriedEntry(name)
+    if not e then return false end
+    Unreachable(e.name)
     return true
+end
+M._hideNotFound = HideNotFound
+
+-- v13: the same line from the event (no chat window may be showing system lines), and "X has gone offline", which the
+-- game says of guild mates and friends.
+local function OnSystem(msg)
+    if HideNotFound(nil, nil, msg) or Secret(msg) or type(msg) ~= "string" then return end
+    local name = NameIn(msg, ERR_FRIEND_OFFLINE_S)
+    if name then Gone(name:match("%[(.-)%]") or name) end
+end
+
+-- v13: a member came into or left the directory's channel.
+local function OnMember(joined, name, channel, base)
+    local mine = M.dir.channel
+    if not mine or type(name) ~= "string" or Secret(name) or name == "" or Secret(channel) or Secret(base) then return end
+    if base ~= mine and not (type(channel) == "string" and channel:match("^%d*%.?%s*(.-)$") == mine) then return end
+    if not joined then return Gone(name) end
+    name = WhisperName(name)
+    if IsMe(name) then return end
+    if M.dir.gone[name] then M.dir.gone[name], M.dir.bad[name] = nil, nil end -- back; a name not found stays out
+    if not M.dir.at or not Usable(name) then return end -- the first read brings everyone
+    for _, n in ipairs(M.dir.names) do
+        if n == name then return end
+    end
+    M.dir.names[#M.dir.names + 1] = name
+    M.dir.count = #M.dir.names
+end
+
+-- v13: leaving a guild: its members are peers like any other.
+local function OnGuildChange()
+    local guild = IsInGuild and IsInGuild() and GetGuildInfo and GetGuildInfo("player") or nil
+    if Secret(guild) or (not guild and IsInGuild and IsInGuild()) then return end -- not known yet
+    if M.guild and guild ~= M.guild then
+        for _, v in pairs(M.view) do v.guild = nil end
+    end
+    M.guild = guild
 end
 
 -- The join and leave lines of the directory are nobody's business in a chat window.
@@ -965,11 +1481,8 @@ local function InstallFilters()
             pcall(add, event, HideNotice)
         end
     end
-    -- its own flag (v7): a v6 filter already in place just means two that act once; a v5 left none
-    if not M.dir.notFoundFilter then
-        M.dir.notFoundFilter = true
-        pcall(add, "CHAT_MSG_SYSTEM", HideNotFound)
-    end
+    -- v12: its own route (InstallNotFound); the v6–v11 filters stay in, reading a table nothing fills any more
+    InstallNotFound()
 end
 
 StartDirectory = function()
@@ -983,6 +1496,36 @@ end
 -- filter; v7 whispers saved and passed-on names, so that filter must be in before any of its whispers.
 if M.dir.on then InstallFilters() end
 
+-- v11: closing a Blizzard dialog from here runs its close callbacks tainted; in gamepad mode they include the
+-- gamepad's popup handler (guildos#315). Unknown counts as on.
+local function GamepadOn()
+    if not (C_GamePad and C_GamePad.IsEnabled) then return false end
+    local ok, on = pcall(C_GamePad.IsEnabled)
+    return not ok or on == true
+end
+
+local function CloseBox(name)
+    if not StaticPopup_Hide or GamepadOn() then return end
+    pcall(StaticPopup_Hide, "CHAT_CHANNEL_PASSWORD", name)
+    -- whichever handler showed it may run after this one
+    if C_Timer and C_Timer.After then C_Timer.After(0, function() pcall(StaticPopup_Hide, "CHAT_CHANNEL_PASSWORD", name) end) end
+end
+
+-- v11: the server wants a password for a family channel: someone holds it.
+local function OnPasswordRequest(name)
+    if type(name) ~= "string" or Secret(name) or name:lower():sub(1, #M.DIR_PREFIX) ~= M.DIR_PREFIX:lower() then return end
+    CloseBox(name)
+    local mine = M.dir.channel
+    if M.dir.on and mine and name:lower() == mine:lower() then
+        OnNotice("WRONG_PASSWORD", nil, mine)
+        return
+    end
+    -- not the one in use: a saved channel the game rejoined at login, or one already moved away from
+    M.dir.past[name] = true
+    InstallFilters()
+    if LeaveChannelByName then pcall(LeaveChannelByName, name) end
+end
+
 -- One frame and one ticker, bound to THIS version's functions (a superseded one's are cancelled/replaced).
 M.dirFrame = M.dirFrame or (CreateFrame and CreateFrame("Frame")) or nil
 if M.dirFrame then
@@ -990,13 +1533,34 @@ if M.dirFrame then
     pcall(M.dirFrame.RegisterEvent, M.dirFrame, "PLAYER_ENTERING_WORLD")
     pcall(M.dirFrame.RegisterEvent, M.dirFrame, "CHAT_MSG_CHANNEL_NOTICE")
     pcall(M.dirFrame.RegisterEvent, M.dirFrame, "CHAT_MSG_CHANNEL_NOTICE_USER")
+    pcall(M.dirFrame.RegisterEvent, M.dirFrame, "CHANNEL_PASSWORD_REQUEST") -- v11
+    for _, event in ipairs({ "CHAT_MSG_SYSTEM", "CHAT_MSG_CHANNEL_JOIN", "CHAT_MSG_CHANNEL_LEAVE", "PLAYER_GUILD_UPDATE",
+        "PLAYER_CAMPING", "PLAYER_QUITING", "PLAYER_LOGOUT", "LOGOUT_CANCEL" }) do -- v13
+        pcall(M.dirFrame.RegisterEvent, M.dirFrame, event)
+    end
+    pcall(M.dirFrame.RegisterEvent, M.dirFrame, "UI_ERROR_MESSAGE") -- v12: (messageType, message); older: (message)
     -- a channel notice: (kind, player, language, "N. Channel", player2, flags, zoneChannelID, index, baseName)
     M.dirFrame:SetScript("OnEvent", function(_, event, a, b, _, d, _, _, _, _, i)
         if event == "CHANNEL_ROSTER_UPDATE" then
             OnRoster(a, b)
+        elseif event == "CHANNEL_PASSWORD_REQUEST" then
+            OnPasswordRequest(a)
+        elseif event == "UI_ERROR_MESSAGE" then
+            if IsThrottle(a, b) then OnThrottle() end
         elseif event == "CHAT_MSG_CHANNEL_NOTICE" or event == "CHAT_MSG_CHANNEL_NOTICE_USER" then
             OnNotice(a, d, i)
-        elseif C_Timer and C_Timer.After then -- the game joins its own channels first; a join before them is lost
+        elseif event == "CHAT_MSG_SYSTEM" then
+            OnSystem(a)
+        elseif event == "CHAT_MSG_CHANNEL_JOIN" or event == "CHAT_MSG_CHANNEL_LEAVE" then
+            OnMember(event == "CHAT_MSG_CHANNEL_JOIN", b, d, i)
+        elseif event == "PLAYER_GUILD_UPDATE" then
+            OnGuildChange()
+        elseif event == "PLAYER_CAMPING" or event == "PLAYER_QUITING" or event == "PLAYER_LOGOUT" then
+            M._bye(event)
+        elseif event == "LOGOUT_CANCEL" then
+            M._stay()
+        elseif event == "PLAYER_ENTERING_WORLD" and C_Timer and C_Timer.After then
+            -- the game joins its own channels first; a join before them is lost
             C_Timer.After(12, JoinDirectory)
         end
     end)
@@ -1005,9 +1569,9 @@ if M._dirTicker and M._dirTicker.Cancel then pcall(function() M._dirTicker:Cance
 if C_Timer and C_Timer.NewTicker then
     M._dirTicker = C_Timer.NewTicker(M.DIR_REFRESH, function()
         if not M.dir.on then return end
-        local now = GetTime and GetTime() or 0
-        for name, till in pairs(M.dir.tried) do
-            if now > till then M.dir.tried[name] = nil end
+        local now = Clock()
+        for key, e in pairs(M.dir.tries) do
+            if now > e.till then M.dir.tries[key] = nil end
         end
         JoinDirectory()
         -- v9: the whole list, from the server, only when it is old and links are few
@@ -1039,73 +1603,141 @@ end
 local function Sample(except)
     local now, pool, out, size = time(), {}, {}, 0
     for name, v in pairs(M.view) do
-        if name ~= except and v.heard and now - v.heard <= M.HEARD_TTL and Usable(name) then pool[#pool + 1] = name end
+        if name ~= except and v.heard and now - v.heard <= M.SAMPLE_TTL and Usable(name) then pool[#pool + 1] = name end
     end
     while #pool > 0 and #out < M.PEX_SAMPLE do
         local name = table.remove(pool, math.random(1, #pool))
         if size + #name + 1 > 200 then break end
         out[#out + 1], size = name, size + #name + 1
     end
-    return table.concat(out, ",")
+    -- v13: my version at the end: whoever reads it knows I take a goodbye and the relay. Older copies refuse a "name"
+    -- with a "|" in it, so they skip it.
+    return table.concat(out, ",") .. ",|" .. VERSION
 end
 
--- Saved names come in once a session, as a start for the exchange; they are not fresh until they answer.
--- ponytail: a saved table grows with every peer heard in STORE_TTL (a few hundred); cap it if that ever bites.
+-- Saved names come in once a session, as a start for the exchange; they are not fresh until they answer, but for the
+-- ones heard moments ago, before a /reload (v13).
 local function LoadStores()
     if M.pex.loaded then return end
     M.pex.loaded = true
-    local now = time()
-    for _, fn in ipairs(M.stores) do
-        local ok, t = pcall(fn)
-        if ok and type(t) == "table" then
-            for name, at in pairs(t) do
-                if type(name) ~= "string" or type(at) ~= "number" or now - at > M.STORE_TTL then
-                    t[name] = nil
-                elseif not IsMe(name) then
-                    M.view[name] = M.view[name] or {}
-                    M.view[name].stored = math.max(M.view[name].stored or 0, at)
-                end
+    local now, best = time(), {}
+    for _, st in ipairs(Stores()) do
+        -- before v13 names sat in the host's table itself, of whatever faction and ruleset: kept, a miss away from out
+        for name, at in pairs(st.all) do
+            if type(at) == "number" then
+                if type(name) == "string" and not st.mine[name] then st.mine[name] = at - M.STORE_PENALTY end
+                st.all[name] = nil
             end
         end
+        local list = {}
+        for name, at in pairs(st.mine) do
+            if type(name) ~= "string" or type(at) ~= "number" or now - at > M.STORE_TTL then
+                st.mine[name] = nil
+            else
+                list[#list + 1] = name
+            end
+        end
+        table.sort(list, function(a, b) return st.mine[a] > st.mine[b] end)
+        for i, name in ipairs(list) do
+            if i > M.STORE_MAX then
+                st.mine[name] = nil
+            elseif not IsMe(name) and Usable(name) then
+                best[name] = math.max(best[name] or 0, st.mine[name])
+            end
+        end
+    end
+    local names = {}
+    for name in pairs(best) do names[#names + 1] = name end
+    table.sort(names, function(a, b) return best[a] > best[b] end)
+    for i = 1, math.min(#names, M.STORE_LOAD) do
+        local name, at = names[i], best[names[i]]
+        local v = M.view[name] or {}
+        M.view[name] = v
+        v.stored = math.max(v.stored or 0, at)
+        if now - at <= M.RECENT_TTL then v.heard = math.max(v.heard or 0, at) end
     end
 end
 
--- The fresh peer asked longest ago (guild ones too: they know people outside it); with none, a saved name not
--- asked yet this session.
+-- v13: who to exchange with. A peer heard within RECENT_TTL, or else within HEARD_TTL, the one asked longest ago (guild
+-- ones too: they know people outside it). Below PEX_ENOUGH links, or one time in PEX_MIX, the newest name only passed
+-- on. With nobody known, or one time in PEX_MIX below PEX_ENOUGH links, the newest saved name not asked this session.
+-- (v7 asked whoever was asked longest ago, heard or not: mostly people who had left.)
 local function PexTarget()
-    local now, best, bestAt, pool = time(), nil, nil, {}
+    local now, links = time(), M:LinkCount()
     local braked = Tripped() -- v9: with the brake on, heard peers only
+    local recent, sure, named, saved
+    local function older(a, b) return not b or (M.view[a].asked or 0) < (M.view[b].asked or 0) end
     for name, v in pairs(M.view) do
-        if not braked or (Heard(v, now) and Usable(name)) then
-            if Fresh(v, name, now) then
-                if not bestAt or (v.asked or 0) < bestAt then best, bestAt = name, v.asked or 0 end
-            elseif v.stored and not v.asked and Usable(name) then
-                pool[#pool + 1] = name
+        if Usable(name) then
+            if Heard(v, now) then
+                if now - v.heard <= M.RECENT_TTL then
+                    if older(name, recent) then recent = name end
+                elseif older(name, sure) then
+                    sure = name
+                end
+            elseif not braked and Fresh(v, name, now) then
+                if not named or v.named > M.view[named].named then named = name end
+            elseif not braked and v.stored and not v.asked then
+                if not saved or v.stored > M.view[saved].stored then saved = name end
             end
         end
     end
-    return best or (#pool > 0 and pool[math.random(1, #pool)]) or nil
+    local known = recent or sure or named
+    local tries = M.pex.storeTries or 0
+    if saved and tries >= M.STORE_QUICK and now - (M.pex.storeAt or 0) < M.STORE_SLOW then saved = nil end
+    -- a few peers who only know each other are an island: a saved name is a way out of it
+    if saved and (not known or (links < M.PEX_ENOUGH and math.random(1, M.PEX_MIX) == 1)) then
+        M.pex.storeTries, M.pex.storeAt = tries + 1, now
+        return saved
+    end
+    if named and (links < M.PEX_ENOUGH or math.random(1, M.PEX_MIX) == 1) then return named end
+    return known
+end
+
+-- v13: names nobody has a use for any more.
+local function Sweep(now)
+    for name, v in pairs(M.view) do
+        local last = math.max(v.heard or 0, v.named or 0, v.asked or 0)
+        if not v.guild and (not v.stored or v.asked) and now - last > 2 * M.HEARD_TTL then M.view[name] = nil end
+    end
+    for name, till in pairs(M.dir.bad) do -- the backoff is remembered for as long again
+        if now > till + M.BAD_MAX then M.dir.bad[name], M.dir.misses[name], M.dir.gone[name] = nil, nil, nil end
+    end
 end
 
 local function PexTick()
     if not M.dead.YELL or Quiet() then return end
     LoadStores()
     local now = time()
+    Sweep(now)
     for name, at in pairs(M.pex.replied) do
         if now - at >= M.PEX_REPLY_GAP then M.pex.replied[name] = nil end
     end
+    if M:LinkCount() >= M.PEX_ENOUGH and now - (M.pex.last or 0) < M.PEX_SLOW - 5 then return end -- v13
     local target = PexTarget()
     if not target then return end
-    M.view[target].asked = now
-    WhisperTried(M.PEX_PREFIX, "PX1|q|" .. Sample(target), target)
+    -- v12: over the budget the exchange is skipped; the same peer is asked first next time
+    if not WhisperTried(M.PEX_PREFIX, "PX1|q|" .. Sample(target), target) then
+        M.stats.pexSkip = M.stats.pexSkip + 1
+        return
+    end
+    M.view[target].asked, M.pex.last = now, now
 end
 
+local BYE = "PX1|b"
+
 local function OnPex(payload, sender, dist)
+    if payload == BYE then return Gone(sender) end -- v13: on any bus, from its own sender
     if dist ~= "WHISPER" or type(payload) ~= "string" or Secret(payload) or type(sender) ~= "string" or Secret(sender) then
         return
     end
     local kind, list = payload:match("^PX1|([qa])|(.*)$")
     if not kind then return end
+    local mv = tonumber(list:match(",|(%d+)$")) -- v13
+    if mv then
+        M:Tag(sender, nil, mv)
+        list = list:gsub(",|%d+$", "")
+    end
     local n = 0
     for name in list:gmatch("[^,]+") do
         n = n + 1
@@ -1118,8 +1750,12 @@ local function OnPex(payload, sender, dist)
     if now - (pex.replied[asker] or 0) < M.PEX_REPLY_GAP then return end
     if now - pex.window >= 60 then pex.window, pex.answers = now, 0 end
     if pex.answers >= M.PEX_BUDGET then return end
+    -- it may log off before the answer leaves (tried); v12: over the budget no answer, and none counted
+    if not WhisperTried(M.PEX_PREFIX, "PX1|a|" .. Sample(asker), asker) then
+        M.stats.pexSkip = M.stats.pexSkip + 1
+        return
+    end
     pex.replied[asker], pex.answers = now, pex.answers + 1
-    WhisperTried(M.PEX_PREFIX, "PX1|a|" .. Sample(asker), asker) -- it may log off before the answer leaves
 end
 M:Register(M.PEX_PREFIX, OnPex)
 M:Register(M.RELAY_PREFIX, OnRelay)
@@ -1130,12 +1766,67 @@ M._eagerPex = function(name)
     C_Timer.After(3 + math.random() * 5, function()
         local v = M.view[name]
         local now = time()
-        if not v or v.guild or Quiet() or (v.asked and now - v.asked < M.PEX_INTERVAL) then return end
+        if not v or not Heard(v, now) or v.guild or Quiet() or (v.asked and now - v.asked < M.PEX_INTERVAL) then return end
+        if not Room(1) then -- v12: the budget first, so a skipped exchange spends no eager one
+            M.stats.pexSkip = M.stats.pexSkip + 1
+            return
+        end
         if not Spend(M.pex.eager, M.PEX_EAGER) then return end
         LoadStores()
-        v.asked = now
-        WhisperTried(M.PEX_PREFIX, "PX1|q|" .. Sample(name), name)
+        if WhisperTried(M.PEX_PREFIX, "PX1|q|" .. Sample(name), name) then v.asked = now else M.stats.pexSkip = M.stats.pexSkip + 1 end
     end)
+end
+
+-- v13: goodbye. Raw: a queue would not outlive the logout. To the guild, the group, and by whisper to the v13 peers I
+-- whispered last, who are the ones that think I am on: at once, so by the budget's minute and not by its burst.
+local function Raw(dist, target)
+    local done, r = pcall(C_ChatInfo.SendAddonMessage, M.PEX_PREFIX, BYE, dist, target)
+    if done and (r == nil or r == true or r == 0) then M.stats.byeOut = M.stats.byeOut + 1 end
+end
+
+M._bye = function(event)
+    if M.leaving and Clock() - M.leaving < M.LEAVE_SECONDS then return end -- said already
+    if event == "PLAYER_LOGOUT" and M.reloading then return end
+    M.leaving, M.byeTo = Clock(), {}
+    local lockdown = C_ChatInfo and C_ChatInfo.InChatMessagingLockdown
+    if not (C_ChatInfo and C_ChatInfo.SendAddonMessage) or (lockdown and lockdown()) then return end
+    if IsInGuild and IsInGuild() then Raw("GUILD") end
+    if IsInGroup and IsInGroup() then
+        local inst = LE_PARTY_CATEGORY_INSTANCE and IsInGroup(LE_PARTY_CATEGORY_INSTANCE)
+        Raw((inst and "INSTANCE_CHAT") or (IsInRaid and IsInRaid() and "RAID") or "PARTY")
+    end
+    if not M.dead.YELL or (IsInInstance and IsInInstance()) then return end
+    local now, list, t = time(), {}, Clock()
+    for name, v in pairs(M.view) do
+        if not v.guild and (v.mv or 0) >= 13 and v.told and now - v.told <= M.HEARD_TTL and Usable(name) then
+            list[#list + 1] = name
+        end
+    end
+    table.sort(list, function(a, b) return M.view[a].told > M.view[b].told end)
+    Refill(t)
+    for i = 1, math.min(#list, M.BYE_PEERS) do
+        if Paused(t) or UsedParts() >= Budget() then break end
+        Charge(1, t)
+        MarkTried(list[i])
+        Raw("WHISPER", list[i])
+        M.byeTo[#M.byeTo + 1] = list[i]
+    end
+end
+
+-- The logout was called off: hearing from me undoes the goodbye (ChehulNet says it to the guild and the group).
+M._stay = function()
+    local told = M.byeTo or {}
+    M.leaving, M.byeTo = nil, nil
+    if Quiet() then return end
+    for _, name in ipairs(told) do WhisperTried(M.PEX_PREFIX, "PX1|q|" .. Sample(name), name) end
+end
+
+-- A /reload fires PLAYER_LOGOUT too, and is no goodbye.
+if hooksecurefunc and not M._reloadHook then
+    M._reloadHook = true
+    local function mark() M.reloading = true end
+    if C_UI and C_UI.Reload then pcall(hooksecurefunc, C_UI, "Reload", mark) end
+    if ReloadUI then pcall(hooksecurefunc, "ReloadUI", mark) end
 end
 
 if M._pexTicker and M._pexTicker.Cancel then pcall(function() M._pexTicker:Cancel() end) end
@@ -1157,7 +1848,12 @@ end
 -- Diagnostics
 -- ---------------------------------------------------------------------------
 function M:Stats()
-    return M.stats
+    local s, b = M.stats, M:WhisperBudget() -- v12: the budget's live numbers next to the counters
+    local lc = M:Lifecycle() -- v13
+    s.lcHeard, s.lcNamed, s.lcSaved, s.lcGone, s.lcMissing = lc.heard, lc.named, lc.saved, lc.gone, lc.missing
+    s.queue = M:QueueSize()
+    s.wBudget, s.wUsed, s.wTokens, s.wPaused = b.budget, b.used, math.floor(b.tokens * 10 + 0.5) / 10, b.paused
+    return s
 end
 
 function M:HealthLine()
