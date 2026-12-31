@@ -5,6 +5,11 @@ Todas as mudanças relevantes do PartyLens. Formato baseado em
 
 ## [Unreleased]
 
+## [1.3.5]
+
+- **`/1` e `/2` voltam a ser seus.** O canal oculto da rede podia ocupar o primeiro número da sua lista de canais e quebrar
+  macros. Agora ele fica no número 10 ou acima, e quem já estava com ele no lugar errado é corrigido ao entrar no jogo.
+
 ## [1.3.4]
 
 - **Pronto para o patch 1.60.2.** O PartyLens passa a declarar a versão 1.60.2 do jogo, além da 1.60.1, e não aparece
